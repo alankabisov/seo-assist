@@ -1,0 +1,226 @@
+import csv
+import os
+from contextlib import asynccontextmanager
+from io import StringIO
+from pathlib import Path
+from typing import Literal
+from uuid import UUID, uuid4
+
+import psycopg
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import Response
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, Field
+
+from analysis import DEMO, csv_cell, hostname, normalize, report
+from providers import DEPTH, SOURCE, limit, live_unavailable
+
+ReportMode = Literal['demo', 'live', 'archive']
+SOURCES = {'demo': 'demo', 'live': SOURCE, 'archive': 'legacy_xmlriver'}
+
+
+def db():
+    return psycopg.connect(os.environ['DATABASE_URL'], row_factory=dict_row, connect_timeout=5)
+
+
+def migrate():
+    with db() as con:
+        con.execute('SELECT pg_advisory_xact_lock(45001)')
+        con.execute('CREATE TABLE IF NOT EXISTS schema_versions (name text PRIMARY KEY)')
+        for file in sorted(Path(__file__).with_name('migrations').glob('*.sql')):
+            if not con.execute('SELECT 1 FROM schema_versions WHERE name=%s', (file.name,)).fetchone():
+                con.execute(file.read_text())
+                con.execute('INSERT INTO schema_versions VALUES (%s)', (file.name,))
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    migrate()
+    yield
+
+
+app = FastAPI(title='SEO Assist API', version='1.0', lifespan=lifespan, docs_url='/api/v1/docs', openapi_url='/api/v1/openapi.json', redoc_url=None)
+
+
+class Scope(BaseModel):
+    domain: str = Field(max_length=2048)
+    keywords: list[str] = Field(max_length=100, default_factory=list)
+    engine: Literal['yandex', 'google'] = 'yandex'
+    device: Literal['desktop', 'mobile'] = 'desktop'
+    region: str = Field(default='', pattern=r'^\d{0,10}$')
+
+
+class Keywords(BaseModel):
+    keywords: list[str] = Field(max_length=100)
+
+
+class Run(BaseModel):
+    mode: Literal['demo', 'live']
+    token: UUID
+    approved: bool = False
+    max_requests: int = Field(default=0, ge=0, le=100)
+
+
+def fail(status, message):
+    raise HTTPException(status, message)
+
+
+def validated(keys):
+    if any(len(key) > 240 or '\x00' in key for key in keys):
+        fail(422, 'Каждый запрос должен содержать не более 240 символов без NUL')
+    normalized = normalize(keys)
+    if any(len(key) > 240 for key in normalized):
+        fail(422, 'Нормализованный запрос превышает 240 символов')
+    return normalized
+
+
+def project(con, identifier, lock=False):
+    row = con.execute('SELECT * FROM projects WHERE id=%s' + (' FOR UPDATE' if lock else ''), (identifier,)).fetchone()
+    return row or fail(404, 'Проект не найден')
+
+
+@app.get('/health')
+@app.get('/api/v1/health')
+def health():
+    with db() as con:
+        con.execute('SELECT 1')
+    return {'status': 'ok'}
+
+
+@app.get('/api/v1/integrations')
+def integrations():
+    reason = live_unavailable('yandex')
+    return {'yandex_search': reason is None, 'yandex_search_reason': reason, 'daily_request_cap': limit(),
+            'google_competitor_reason': live_unavailable('google'), 'demo_keywords': list(DEMO)}
+
+
+@app.get('/api/v1/projects')
+def projects():
+    with db() as con:
+        return con.execute('SELECT * FROM projects ORDER BY created_at DESC LIMIT 100').fetchall()
+
+
+@app.post('/api/v1/projects', status_code=201)
+def create(data: Scope):
+    try:
+        host = hostname(data.domain)
+    except ValueError:
+        fail(422, 'Укажите корректное доменное имя')
+    with db() as con:
+        return con.execute('INSERT INTO projects (id, domain, keywords, engine, device, region) VALUES (%s,%s,%s,%s,%s,%s) RETURNING *', (uuid4(), host, Jsonb(validated(data.keywords)), data.engine, data.device, data.region)).fetchone()
+
+
+@app.get('/api/v1/projects/{identifier}')
+def get_project(identifier: UUID):
+    with db() as con:
+        return project(con, identifier)
+
+
+@app.post('/api/v1/projects/{identifier}/keywords/import')
+def import_keywords(identifier: UUID, data: Keywords):
+    with db() as con:
+        row = project(con, identifier, lock=True)
+        keys = list(dict.fromkeys(row['keywords'] + validated(data.keywords)))
+        if len(keys) > 100:
+            fail(422, 'В проекте может быть не более 100 запросов')
+        return con.execute('UPDATE projects SET keywords=%s WHERE id=%s RETURNING *', (Jsonb(keys), identifier)).fetchone()
+
+
+@app.get('/api/v1/projects/{identifier}/estimate')
+def estimate(identifier: UUID):
+    with db() as con:
+        row = project(con, identifier)
+    count = len(row['keywords'])
+    reason = live_unavailable(row['engine'])
+    return {'keywords': count, 'demo_requests': 0, 'live_requests': count if row['engine'] == 'yandex' else None,
+            'live_available': reason is None, 'live_reason': reason, 'depth': DEPTH}
+
+
+@app.post('/api/v1/projects/{identifier}/jobs', status_code=202)
+def create_job(identifier: UUID, data: Run):
+    with db() as con:
+        if data.mode == 'live':
+            con.execute('SELECT pg_advisory_xact_lock(45002)')
+        row = project(con, identifier, lock=True)
+        previous = con.execute('SELECT * FROM jobs WHERE project_id=%s AND token=%s', (identifier, data.token)).fetchone()
+        source = SOURCES[data.mode]
+        if previous:
+            if previous['source'] != source:
+                fail(409, 'Ключ уже использован для другого источника')
+            return previous
+        if not row['keywords']:
+            fail(422, 'Добавьте хотя бы один запрос')
+        count = len(row['keywords']) if data.mode == 'live' else 0
+        if count:
+            if reason := live_unavailable(row['engine']):
+                fail(409, reason)
+            if not data.approved or count > data.max_requests:
+                fail(409, 'Подтвердите рассчитанное число платных вызовов')
+            reserved = con.execute('''SELECT coalesce(sum(requests), 0) AS total FROM jobs WHERE source=%s
+                AND (finished_at >= now() - interval '24 hours' OR finished_at IS NULL)''', (SOURCE,)).fetchone()['total']
+            if count + reserved > limit():
+                fail(409, 'Недостаточно вызовов в лимите за 24 часа')
+        return con.execute('INSERT INTO jobs (id,project_id,mode,source,requests,keywords,token) VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *', (uuid4(), identifier, data.mode, source, count, Jsonb(row['keywords']), data.token)).fetchone()
+
+
+@app.get('/api/v1/jobs/{identifier}')
+def get_job(identifier: UUID):
+    with db() as con:
+        row = con.execute('SELECT jobs.*, (SELECT count(*) FROM snapshots WHERE job_id=jobs.id) AS completed FROM jobs WHERE id=%s', (identifier,)).fetchone()
+    return row or fail(404, 'Задание не найдено')
+
+
+@app.post('/api/v1/jobs/{identifier}/cancel')
+def cancel(identifier: UUID):
+    with db() as con:
+        row = con.execute("UPDATE jobs SET cancel_requested=true, status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END, finished_at=CASE WHEN status='queued' THEN now() ELSE finished_at END WHERE id=%s AND status IN ('queued','running') RETURNING status", (identifier,)).fetchone()
+    return row or fail(409, 'Задание уже завершено или отсутствует')
+
+
+@app.get('/api/v1/projects/{identifier}/jobs')
+def job_history(identifier: UUID, mode: ReportMode = 'demo'):
+    with db() as con:
+        project(con, identifier)
+        return con.execute('SELECT id, mode, source, status, created_at, finished_at FROM jobs WHERE project_id=%s AND source=%s ORDER BY created_at DESC, id DESC LIMIT 50', (identifier, SOURCES[mode])).fetchall()
+
+
+@app.get('/api/v1/projects/{identifier}/report')
+def project_report(identifier: UUID, mode: ReportMode = 'demo', job_id: UUID | None = None):
+    source = SOURCES[mode]
+    with db() as con:
+        row = project(con, identifier)
+        run = None
+        if job_id:
+            run = con.execute('SELECT id, keywords FROM jobs WHERE id=%s AND project_id=%s AND source=%s', (job_id, identifier, source)).fetchone()
+            if not run:
+                fail(404, 'Срез не найден в выбранном проекте и источнике')
+        elif mode == 'live':
+            run = con.execute('''SELECT id, keywords FROM jobs WHERE project_id=%s AND source=%s AND finished_at IS NOT NULL
+                ORDER BY created_at DESC, id DESC LIMIT 1''', (identifier, source)).fetchone()
+        keywords = run['keywords'] if run else row['keywords']
+        if run:
+            snapshots = con.execute('SELECT * FROM snapshots WHERE job_id=%s', (run['id'],)).fetchall()
+        elif mode == 'live':
+            snapshots = []
+        else:
+            snapshots = con.execute('''SELECT DISTINCT ON (keyword) s.* FROM snapshots s JOIN jobs j ON s.job_id=j.id
+                WHERE j.project_id=%s AND j.source=%s ORDER BY keyword, observed_at DESC, job_id DESC''', (identifier, source)).fetchall()
+    return {**report(row['domain'], keywords, {snap['keyword']: snap for snap in snapshots}, requested_depth=DEPTH if mode == 'live' else None),
+            'mode': mode, 'source': source, 'job_id': run['id'] if run else None, 'project': row}
+
+
+@app.get('/api/v1/projects/{identifier}/export')
+def export(identifier: UUID, mode: ReportMode = 'demo', job_id: UUID | None = None):
+    data = project_report(identifier, mode, job_id)
+    buf = StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(['domain', 'engine', 'region', 'device', 'mode', 'keyword', 'rank', 'state', 'observed_at', 'source', 'returned_depth'])
+    item = data['project']
+    for row in data['rows']:
+        writer.writerow(map(csv_cell, [item['domain'], item['engine'], item['region'], item['device'], mode, row['keyword'], row['rank'], row['state'], row['observed_at'], data['source'], row['returned_depth']]))
+    return Response('\ufeff' + buf.getvalue(), media_type='text/csv', headers={'Content-Disposition': 'attachment; filename="seo-assist-rankings.csv"'})
+
+
+if __name__ == '__main__':
+    migrate()

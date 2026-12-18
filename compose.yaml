@@ -1,0 +1,52 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: kontur
+      POSTGRES_USER: kontur
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kontur-local}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U kontur -d kontur']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  api:
+    build: ./apps/api
+    environment: &backend
+      DATABASE_URL: ${DATABASE_URL:-postgresql://kontur:kontur-local@postgres:5432/kontur}
+      PAID_API_ENABLED: ${PAID_API_ENABLED:-false}
+      YANDEX_CLOUD_FOLDER_ID: ${YANDEX_CLOUD_FOLDER_ID:-}
+      YANDEX_SEARCH_API_KEY: ${YANDEX_SEARCH_API_KEY:-}
+      YANDEX_SEARCH_MAX_DAILY_REQUESTS: ${YANDEX_SEARCH_MAX_DAILY_REQUESTS:-0}
+      NLP_LLM_URL: ${NLP_LLM_URL:-}
+      NLP_LLM_MODEL: ${NLP_LLM_MODEL:-}
+      NLP_LLM_TOKEN: ${NLP_LLM_TOKEN:-}
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -c, 'from urllib.request import urlopen; urlopen("http://127.0.0.1:8000/health", timeout=2)']
+      interval: 3s
+      timeout: 3s
+      retries: 15
+  worker:
+    build: ./apps/api
+    command: [python, worker.py]
+    environment: *backend
+    depends_on:
+      api: {condition: service_healthy}
+    restart: on-failure
+  web:
+    build: ./apps/web
+    ports: ['127.0.0.1:${WEB_PORT:-3000}:3000']
+    depends_on:
+      api: {condition: service_healthy}
+volumes:
+  pgdata:
