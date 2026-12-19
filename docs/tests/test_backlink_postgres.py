@@ -74,7 +74,7 @@ class BacklinkDatabaseTests(unittest.TestCase):
         self.assertEqual(audit_job.status_code, 202)
         self.assertEqual(self.client.post(sibling_path + '/internal-audit', json={}).json()['id'], audit_job.json()['id'])
         brand_path = path + '/mentions'
-        self.assertEqual(self.client.post(brand_path, json={'brand': 'SEO Assist'}).status_code, 202)
+        self.assertEqual(self.client.post(brand_path, json={'brand': 'Findflare'}).status_code, 202)
         with main.db() as con:
             self.assertEqual(con.execute('SELECT count(*) AS n FROM backlink_control').fetchone()['n'], 1)
             # The two crawls share the existing local queue but have separate reports.
@@ -84,7 +84,7 @@ class BacklinkDatabaseTests(unittest.TestCase):
                     VALUES (%s,%s,%s,'done',1,'[]',%s,%s)''',
                             (identifier, sibling, 'live' if source == SOURCE else 'demo', uuid4(), source))
                 con.execute('INSERT INTO snapshots(job_id,keyword,results) VALUES (%s,%s,%s)',
-                            (identifier, 'SEO Assist отзывы', Jsonb([{'url': url}])))
+                            (identifier, 'Findflare отзывы', Jsonb([{'url': url}])))
             con.execute("UPDATE link_monitors SET next_due=now()-interval '1 second' WHERE id=%s", (added.json()['id'],))
             schedule(con)
             self.assertEqual(con.execute('SELECT count(*) AS n FROM backlink_verifications WHERE monitor_id=%s',

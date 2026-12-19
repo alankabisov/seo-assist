@@ -176,11 +176,11 @@ class LinkTests(unittest.TestCase):
             self.assertEqual(SafeCrawler(None).get(SRC)['state'], 'redirect_loop')
 
     def test_brand_mentions_require_html_text_and_no_link(self):
-        brand = brand_pattern('SEO Assist')
-        self.assertEqual(inspect_page(SRC, '<script>SEO Assist</script><p>Other</p>', TARGET, brand), ('brand_not_observed', None))
-        self.assertEqual(inspect_page(SRC, '<p>SEO Assist</p><a href="https://blog.example.ru/">here</a>', TARGET, brand), ('already_linked', None))
-        status, excerpt = inspect_page(SRC, '<p>Try <b>SEO</b> Assist</p>', TARGET, brand)
-        self.assertEqual((status, excerpt), ('unlinked_mention', 'Try SEO Assist'))
+        brand = brand_pattern('Example Brand')
+        self.assertEqual(inspect_page(SRC, '<script>Example Brand</script><p>Other</p>', TARGET, brand), ('brand_not_observed', None))
+        self.assertEqual(inspect_page(SRC, '<p>Example Brand</p><a href="https://blog.example.ru/">here</a>', TARGET, brand), ('already_linked', None))
+        status, excerpt = inspect_page(SRC, '<p>Try <b>Example</b> Brand</p>', TARGET, brand)
+        self.assertEqual((status, excerpt), ('unlinked_mention', 'Try Example Brand'))
 
     def test_monitor_loss_and_internal_graph(self):
         evidence = [{'anchor_text': 'before', 'rel': []}]

@@ -1,15 +1,15 @@
-# SEO Assist: правила работы в репозитории
+# Findflare repository guidelines
 
-Публичное название — **SEO Assist**, домен продукта — `seo-assist.pro`. Текущая сборка только для локального запуска: не ослабляйте ограничения доступа и не включайте платные интеграции по умолчанию.
+The public name is **Findflare** and the product domain is `seo-assist.pro`. The current build is for local use only. Do not relax access restrictions or enable paid integrations by default.
 
 ## Language requirements
 
 - Write all Git commit subjects and bodies in English only.
 - Write `README.md` and all other repository documentation in English only.
 
-## В Git попадает только результат задачи
+## Commit only the finished work
 
-- Промежуточные планы, исходные и экспериментальные промпты, черновики, заметки, журналы сессий, вывод субагентов, временные скрипты, выгрузки и скриншоты проверок держите вне репозитория либо в игнорируемых `.agent-work/` и `artifacts/`. Состояние агентских инструментов (`.pi/`, `.claude/`, `.codex/` и другие рабочие каталоги) не коммитьте.
-- Не добавляйте файлы из этих каталогов принудительно (`git add -f`). Перед коммитом проверьте `git status --short` и `git diff --cached --name-only`. `.gitignore` не убирает ранее отслеживаемые файлы из индекса.
-- Правило не относится к итоговому коду, тестам и фикстурам, README, `AGENTS.md`, поддерживаемой документации в `docs/` или промптам, которые являются частью работающего приложения. Не прячьте их широкими шаблонами игнорирования.
-- Секреты для локальной разработки храните только в `.env`; в `.env.example` оставляйте имена переменных и безопасные значения. Не копируйте ключи, полные URL с ключами или приватные данные в Git, логи и рабочие артефакты.
+- Keep interim plans, source and experimental prompts, drafts, notes, session logs, subagent output, temporary scripts, exports, and verification screenshots outside the repository or in the ignored `.agent-work/` and `artifacts/` directories. Do not commit agent tool state (`.pi/`, `.claude/`, `.codex/`, or other working directories).
+- Do not force-add files from these directories (`git add -f`). Before committing, check `git status --short` and `git diff --cached --name-only`. `.gitignore` does not remove already tracked files from the index.
+- This rule does not apply to finished code, tests and fixtures, the README, `AGENTS.md`, maintained documentation under `docs/`, or prompts used by the application. Do not hide them with broad ignore patterns.
+- Keep local development secrets only in `.env`. Use variable names and safe defaults in `.env.example`. Do not copy keys, full URLs containing keys, or private data into Git, logs, or work artifacts.

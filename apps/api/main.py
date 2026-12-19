@@ -45,7 +45,7 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title='SEO Assist API', version='1.0', lifespan=lifespan, docs_url='/api/v1/docs', openapi_url='/api/v1/openapi.json', redoc_url=None)
+app = FastAPI(title='Findflare API', version='1.0', lifespan=lifespan, docs_url='/api/v1/docs', openapi_url='/api/v1/openapi.json', redoc_url=None)
 app.include_router(backlink_router)
 app.include_router(lighthouse_router)
 app.include_router(audit_sources_router)
@@ -278,7 +278,7 @@ def export(identifier: UUID, mode: ReportMode = 'live', job_id: UUID | None = No
     item = data['project']
     for row in data['rows']:
         writer.writerow(map(csv_cell, [item['domain'], item['engine'], item['region'], item['device'], mode, row['keyword'], row['rank'], row['state'], row['observed_at'], data['source'], row['returned_depth'], data['requested_depth']]))
-    return Response('\ufeff' + buf.getvalue(), media_type='text/csv', headers={'Content-Disposition': 'attachment; filename="seo-assist-rankings.csv"'})
+    return Response('\ufeff' + buf.getvalue(), media_type='text/csv', headers={'Content-Disposition': 'attachment; filename="findflare-rankings.csv"'})
 
 
 if __name__ == '__main__':

@@ -136,5 +136,5 @@ def lighthouse_attachment(identifier: UUID, job_id: JobId, number: Annotated[int
         if not row['report_gzip']:
             raise HTTPException(410, 'Срок хранения полного отчёта истёк')
     return Response(gzip.decompress(row['report_gzip']), media_type='application/json', headers={
-        'Content-Disposition': f'attachment; filename="seo-assist-lighthouse-{job_id}-{number}.json"',
+        'Content-Disposition': f'attachment; filename="findflare-lighthouse-{job_id}-{number}.json"',
         'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})

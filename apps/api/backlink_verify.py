@@ -16,6 +16,7 @@ from psycopg.types.json import Jsonb
 
 from backlink_targets import domain_parts, page_url
 
+# Keep the crawler identity so existing robots.txt rules still apply.
 UA = 'SEOAssistBot'
 MAX_PAGE = 1 << 20
 MAX_ROBOTS = 128 << 10

@@ -28,7 +28,7 @@ def main():
     except HTTPError as exc:
         assert exc.code == 409
     assert request('/search-regions?q=213')[0] == {'id': '213', 'name': 'Москва'}
-    domain = 'smoke.seo-assist.example'
+    domain = 'smoke.findflare.example'
     google = request('/projects', {'domain': domain, 'engine': 'google', 'keywords': ['егэ математика профиль']})
     google_estimate = request(f"/projects/{google['id']}/estimate")
     assert not google_estimate['live_available'] and google_estimate['live_requests'] is None

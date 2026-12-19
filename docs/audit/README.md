@@ -1,6 +1,6 @@
 # Site audit: HTTP, Lighthouse, and provider evidence
 
-SEO Assist keeps three evidence sets separate: a bounded raw HTTP crawl, an optional local Lighthouse lab measurement, and optional provider observations. A failed or unavailable source does not turn into a zero score, a pass, or evidence that a URL is absent from search. The [benchmark matrix](benchmark-matrix.md) tracks coverage and remaining gaps.
+Findflare keeps three evidence sets separate: a bounded raw HTTP crawl, an optional local Lighthouse lab measurement, and optional provider observations. A failed or unavailable source does not turn into a zero score, a pass, or evidence that a URL is absent from search. The [benchmark matrix](benchmark-matrix.md) tracks coverage and remaining gaps.
 
 ## Start locally
 
@@ -13,7 +13,7 @@ SEO Assist keeps three evidence sets separate: a bounded raw HTTP crawl, an opti
 The existing queue audits up to 16 exact-host URLs, with a 100-second request scheduling window and per-connection timeouts, up to eight sitemap documents and eight outbound checks. Seeds include the HTTPS homepage, supported sitemap indexes/gzip and in-scope HTML links/canonicals. Outbound checks do not recurse. Crawl coverage describes the known sample only. Click depth uses observed links from the homepage rather than sitemap-only discovery. No AI grades the site.
 
 ```bash
-python apps/api/site_audit.py > /tmp/seo-assist-rule-catalog.json
+python apps/api/site_audit.py > /tmp/findflare-rule-catalog.json
 ```
 
 The versioned catalog contains **75 tested checks**: 27 hard, 11 heuristic and 37 advisory. It covers HTTP/redirects (11), robots/index directives (2), canonical (10), sitemaps (10), links (9), on-page (17), mobile (2), media (3), JSON-LD syntax (1), hreflang (5), social cards (4), and exact main-text duplication (1). Lighthouse audits and provider records are separate. To add a check, register its observation scope, source and remediation in `apps/api/site_audit.py`, and test an issue, a pass and missing or inapplicable data in `tests/test_site_audit.py`.

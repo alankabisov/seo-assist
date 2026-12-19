@@ -1,4 +1,4 @@
-name: seo-assist
+name: findflare
 
 services:
   postgres:

@@ -2,7 +2,7 @@
 
 This is a capability matrix, not an accuracy, coverage, or throughput equivalence claim. Source review: 2026-12-19, normal public HTTPS. 22 of the 24 supplied URLs returned usable content. The two Screaming Frog pages repeatedly returned HTTP 403; their exact issue/tab catalogs are unverified, not removed. No third-party tool was installed for comparison.
 
-| Capability / verified source | SEO Assist status | Evidence / tests | Remaining gap |
+| Capability / verified source | Findflare status | Evidence / tests | Remaining gap |
 | --- | --- | --- | --- |
 | Bounded crawl, redirects, links: [Semrush Site Audit](https://www.semrush.com/knowledge-base/en/articles/18623983-site-audit), [issue catalog](https://www.semrush.com/knowledge-base/en/articles/19077522-what-issues-can-site-audit-identify), [Ahrefs](https://ahrefs.com/site-audit), [Sitebulb hints](https://sitebulb.com/hints/) | Partial: `HTTP.*`, `LINK.*`, exact-host inventory and depth. | Offline HTTP transport, exact requested/effective URL, source/target link and observed status. | Configurable scopes, durable frontier, robots profile comparisons, resource/link breadth and large crawl capacity. |
 | Directives, canonical and sitemap: [Google Search Central](https://developers.google.com/search/docs), [Yandex Help](https://yandex.ru/support/webmaster/ru/), [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309), [sitemap protocol](https://www.sitemaps.org/protocol.html) | Partial: `INDEX.*`, `CANONICAL.*`, `SITEMAP.*`, gzip/indexes, canonical cycles/chains, XML namespaces, duplicate locations and lastmod checks. | HTML/header evidence, sitemap state, bounded URL comparisons and test fixtures. | Per-engine rules/intent, provider-selected canonical mismatch, sitemap provenance and extensions. |
