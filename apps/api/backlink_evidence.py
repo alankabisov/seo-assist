@@ -9,8 +9,8 @@ from pathlib import Path
 from psycopg.types.json import Jsonb
 from warcio.archiveiterator import ArchiveIterator
 
-from backlink_catalog import domain_parts, query_name
-from backlink_verify import MAX_PAGE, page_url, parse_html
+from backlink_targets import domain_parts, page_url, query_name
+from backlink_verify import MAX_PAGE, parse_html
 from main import db, migrate
 
 

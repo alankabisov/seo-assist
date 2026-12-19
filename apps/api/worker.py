@@ -2,6 +2,7 @@ import time
 
 from psycopg.types.json import Jsonb
 
+from backlink_service import work_once as work_links
 from main import db, migrate, project
 from providers import SOURCE, collect
 
@@ -36,7 +37,8 @@ def execute(job):
 if __name__ == '__main__':
     migrate()
     while True:
-        if job := next_job():
+        job = next_job()
+        if job:
             execute(job)
-        else:
+        if not work_links() and not job:
             time.sleep(0.75)

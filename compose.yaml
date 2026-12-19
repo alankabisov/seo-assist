@@ -29,8 +29,17 @@ services:
       NLP_LLM_URL: ${NLP_LLM_URL:-}
       NLP_LLM_MODEL: ${NLP_LLM_MODEL:-}
       NLP_LLM_TOKEN: ${NLP_LLM_TOKEN:-}
-      BACKLINK_CH_URL: ${BACKLINK_CH_URL:-http://clickhouse:8123}
-      BACKLINK_CH_PASSWORD: ${BACKLINK_CH_PASSWORD:-backlinks-local}
+      BACKLINK_PROVIDER: ${BACKLINK_PROVIDER:-disabled}
+      SE_RANKING_API_KEY: ${SE_RANKING_API_KEY:-}
+      SE_RANKING_API_BASE_URL: ${SE_RANKING_API_BASE_URL:-https://api.seranking.com}
+      SE_RANKING_REQUEST_TIMEOUT: ${SE_RANKING_REQUEST_TIMEOUT:-8}
+      SE_RANKING_MAX_RETRIES: ${SE_RANKING_MAX_RETRIES:-1}
+      BACKLINK_CACHE_TTL: ${BACKLINK_CACHE_TTL:-86400}
+      BACKLINK_RETENTION_DAYS: ${BACKLINK_RETENTION_DAYS:-0}
+      BACKLINK_API_MONTHLY_CREDIT_LIMIT: ${BACKLINK_API_MONTHLY_CREDIT_LIMIT:-0}
+      BACKLINK_PROJECT_MONTHLY_CREDIT_LIMIT: ${BACKLINK_PROJECT_MONTHLY_CREDIT_LIMIT:-${BACKLINK_API_MONTHLY_CREDIT_LIMIT:-0}}
+      BACKLINK_MAX_RECORDS_PER_REQUEST: ${BACKLINK_MAX_RECORDS_PER_REQUEST:-200}
+      BACKLINK_MAX_RECORDS_PER_ANALYSIS: ${BACKLINK_MAX_RECORDS_PER_ANALYSIS:-1000}
       BACKLINK_VERIFY_ENABLED: ${BACKLINK_VERIFY_ENABLED:-false}
     depends_on:
       postgres: {condition: service_healthy}
@@ -51,31 +60,6 @@ services:
     ports: ['127.0.0.1:${WEB_PORT:-3000}:3000']
     depends_on:
       api: {condition: service_healthy}
-  clickhouse:
-    image: clickhouse/clickhouse-server:25.8-alpine
-    profiles: [backlinks]
-    environment:
-      CLICKHOUSE_DB: backlinks
-      CLICKHOUSE_USER: backlinks
-      CLICKHOUSE_PASSWORD: ${BACKLINK_CH_PASSWORD:-backlinks-local}
-    volumes: [backlink-index:/var/lib/clickhouse]
-    restart: on-failure
-  backlink-import:
-    build: ./apps/api
-    profiles: [backlinks]
-    command: [python, backlink_etl.py, schedule]
-    environment:
-      <<: *backend
-      BACKLINK_AUTO_IMPORT: ${BACKLINK_AUTO_IMPORT:-false}
-      BACKLINK_CACHE_DIR: /var/cache/backlinks
-      BACKLINK_RESERVE_GIB: ${BACKLINK_RESERVE_GIB:-20}
-      BACKLINK_MAX_STORAGE_GIB: ${BACKLINK_MAX_STORAGE_GIB:-0}
-    cpus: 2.0
-    volumes: [backlink-cache:/var/cache/backlinks]
-    depends_on:
-      api: {condition: service_healthy}
-      clickhouse: {condition: service_started}
-    restart: on-failure
   backlink-verify:
     build: ./apps/api
     profiles: [backlink-verify]
@@ -86,5 +70,3 @@ services:
     restart: on-failure
 volumes:
   pgdata:
-  backlink-index:
-  backlink-cache:

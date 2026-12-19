@@ -20,18 +20,19 @@ def request(path, body=None):
 def main():
     assert request('/health') == {'status': 'ok'}
     assert request('/integrations')['google_competitor_reason']
-    catalog = request('/backlinks/data-sources')
-    assert catalog['catalogue'] == 'https://index.commoncrawl.org/graphinfo.json'
-    if not catalog['published_levels']:
-        overview = request('/backlinks/overview?domain=edumaia.ru')
-        assert overview['status'] == 'not_imported' and overview['snapshot'] is None and 'authority' not in overview
-        assert request('/backlinks/referring-domains?domain=edumaia.ru')['items'] == []
-    assert request('/backlinks/verified?domain=edumaia.ru')['granularity'] == 'url'
     google = request('/projects', {'domain': 'edumaia.ru', 'engine': 'google', 'keywords': ['егэ математика профиль']})
     google_estimate = request(f"/projects/{google['id']}/estimate")
     assert not google_estimate['live_available'] and google_estimate['live_requests'] is None
     project = request('/projects', {'domain': 'edumaia.ru', 'engine': 'yandex', 'device': 'mobile', 'region': '213'})
     path = f"/projects/{project['id']}"
+    assert request(path + '/links/capabilities')['usage']['monthly_limit'] >= 0
+    assert request(path + '/links/report?report=referring_domains')['status'] == 'not_fetched'
+    assert 'items' in request(path + '/links/monitors')
+    try:
+        request(path + '/links/refresh', {'report': 'summary', 'token': str(uuid4()), 'max_credits': 0, 'approved': False})
+        raise AssertionError('Unapproved link report was accepted')
+    except HTTPError as exc:
+        assert exc.code == 409
     project = request(path + '/keywords/import', {'keywords': ['егэ математика профиль', 'ЕГЭ математика профиль', 'решение задач егэ по математике', 'уникальная незнакомая фраза']})
     assert len(project['keywords']) == 3
     estimate = request(path + '/estimate')

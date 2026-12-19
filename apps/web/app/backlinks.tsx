@@ -1,192 +1,369 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { ArrowRight, DownloadSimple, LinkSimple, MagnifyingGlass } from '@phosphor-icons/react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import type { Project } from './overview';
 
-type Requester = <T>(path: string, body?: object) => Promise<T>;
-type Snapshot = { release_id: string; period_start: string | null; period_end: string | null; crawl_ids: string[]; imported_at: string };
-type Point = { snapshot: Snapshot; incoming: number | null; outgoing: number | null; pagerank: number | null; harmonic_centrality: number | null; authority?: { score: number | null } };
-type Profile = Omit<Point, 'snapshot' | 'authority'> & { snapshot: Snapshot | null; name: string; observed: boolean; authority?: { score: number | null; version: string; coverage: number; flags: string[]; features: Record<string, number> } };
-type Relation = { name: string; registered_domain: string; tld: string; centrality_score: number | null; reciprocal: boolean; status: string; anomaly?: string | null };
-type Page = { name?: string; items: Relation[]; snapshot: Snapshot | null; next_cursor: string | null; comparison_available?: boolean; previous_release?: string };
-type Gap = { items: { name: string; competitors: string[]; shared: boolean; centrality_score: number | null; opportunity_score: number | null }[]; profiles: Profile[]; snapshot: Snapshot | null; coverage_complete?: boolean; total: number; profile_histories?: Record<string, Pick<Point, 'incoming' | 'snapshot'>[]>; overlap?: { name: string; shared: number; unique_to_competitor: number; jaccard: number }[] };
-type Evidence = { source_url: string; target_url: string; anchor_text: string | null; rel: string[] | null; location: string | null };
-type Verified = { items: { id: number; source_url: string; source: string; status: string; observed_at: string | null; checked_at: string | null; http_status: number | null; confirmed_removed: boolean; evidence: Evidence[]; error: string | null }[]; next_cursor: string | null };
-type Source = { published_levels: number; published_releases: number; verification_enabled: boolean; control: { paused: boolean; checked_at: string | null; discovery_error: string | null }; releases: { release_id: string; period_end: string; manifest_ready: boolean; manifest_error: string | null; levels: Record<string, { active: boolean; ranks: boolean }> }[]; imports: { release_id: string; kind: string; phase: string; status: string; ready: number; files: number; downloaded: number; bytes: number; avg_bytes_per_sec: number; records: number; error: string | null; created_at: string; finished_at: string | null }[] };
 const tabs = {
-  overview: 'Профиль', 'referring-domains': 'Домены', 'referring-hosts': 'Хосты', outgoing: 'Исходящие',
-  new: 'Новые наблюдения', lost: 'Перестали наблюдаться', history: 'История', authority: 'Авторитет', gap: 'Конкуренты и Gap',
-  verified: 'Проверка URL', 'data-sources': 'Состояние индекса',
-} as const;
+  overview: 'Обзор', links: 'Обратные ссылки', domains: 'Ссылающиеся домены', anchors: 'Анкорный список',
+  changes: 'Новые и потерянные', competitors: 'Ссылки конкурентов', gap: 'Backlink Gap', risk: 'Аудит ссылок',
+  monitors: 'Мониторинг', opportunities: 'Возможности линкбилдинга', internal: 'Внутренняя перелинковка',
+};
 type Tab = keyof typeof tabs;
-const listTabs: Tab[] = ['referring-domains', 'referring-hosts', 'outgoing', 'new', 'lost'];
-const number = (v?: number | null, digits?: number) => v == null ? '—' : Number(v).toLocaleString('ru', { maximumSignificantDigits: digits || 12 });
-const day = (date?: string | null) => date ? new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(date)) : '—';
-const states: Record<string, string> = { queued: 'В очереди', running: 'В работе', present: 'Ссылка найдена', not_observed: 'При проверке не найдена', inaccessible: 'Нет результата проверки', blocked: 'Обход ограничен', failed: 'Ошибка', reported: 'Сообщено вебмастерским сервисом', paused: 'Приостановлено', published: 'Опубликовано', purged: 'Черновик удалён', first_in_imported_snapshots: 'Первое наблюдение', reobserved: 'Повторное наблюдение', observed_in_snapshot: 'Наблюдается', not_observed_in_snapshot: 'Не наблюдается', new_since_previous_snapshot: 'Не было в предыдущем срезе' };
+const reports: Record<string, string> = {
+  summary: 'Сводка', metrics: 'Основные метрики', backlinks: 'Список ссылок', raw: 'Первая ограниченная порция без сортировки',
+  referring_domains: 'Домены', anchors: 'Анкоры', changes: 'Новые и потерянные ссылки', domain_changes: 'Новые и потерянные домены',
+  history: 'Активные ссылки по дням', change_counts: 'Новые и потерянные ссылки по дням', domain_change_counts: 'Новые и потерянные домены по дням',
+  ips: 'Ссылающиеся IP', subnets: 'Число подсетей', pages: 'Страницы со ссылками', domain_authority: 'Авторитетность домена',
+  page_authority: 'Авторитетность страницы', domain_authority_history: 'История авторитетности домена', page_authority_history: 'История авторитетности страницы',
+};
+const reportTabs: Partial<Record<Tab, string[]>> = {
+  overview: ['summary', 'metrics', 'history', 'pages', 'ips', 'subnets', 'domain_authority', 'page_authority', 'domain_authority_history', 'page_authority_history'],
+  links: ['backlinks', 'raw'], domains: ['referring_domains'], anchors: ['anchors'],
+  changes: ['changes', 'domain_changes', 'change_counts', 'domain_change_counts'], competitors: ['referring_domains', 'backlinks', 'summary', 'pages'],
+  risk: ['backlinks', 'changes'],
+};
+const dated = new Set(['changes', 'domain_changes', 'history', 'change_counts', 'domain_change_counts', 'domain_authority_history', 'page_authority_history']);
+const listReports = new Set(['backlinks', 'raw', 'referring_domains', 'anchors', 'changes', 'domain_changes', 'ips', 'pages']);
+const linkReports = new Set(['backlinks', 'raw', 'changes']);
+const labels: Record<string, string> = {
+  source_url: 'Страница донора', source_domain: 'Домен донора', target_url: 'Целевая страница', anchor_text: 'Анкор',
+  domain: 'Домен', first_seen_at: 'Обнаружено', last_seen_at: 'Последний обход', lost_at: 'Потеря по индексу', is_follow: 'Follow',
+  backlinks: 'Ссылки', referring_domains: 'Домены', domain_authority: 'Авторитетность домена', page_authority: 'Авторитетность страницы',
+  follow: 'Follow', nofollow: 'Nofollow', ips: 'Ссылающиеся IP', subnets: 'Подсети', linked_pages: 'Страницы со ссылками',
+  source_domain_authority: 'Авторитетность домена донора', source_page_authority: 'Авторитетность страницы донора', status: 'Статус', date: 'Дата',
+  new: 'Новые', lost: 'Потерянные', category: 'Категория', ip: 'IP', url: 'Страница', event_at: 'Дата изменения',
+  risk_score: 'Сигнал риска', reasons: 'Основания', recommendation: 'Что проверить', checked_at: 'Проверено', http_status: 'HTTP',
+  source: 'Источник', interval_hours: 'Интервал, ч', events: 'События', crawl_details: 'Наблюдение', observed_at: 'Дата свидетельства',
+  label: 'Значение', count: 'Количество', excerpt: 'Контекст упоминания', serp_observed_at: 'Снимок выдачи', evidence: 'Свидетельства',
+  priority: 'Приоритет', confidence: 'Уверенность', expected_effect: 'Ожидаемый результат',
+  depth: 'Глубина', incoming: 'Входящие', relative_weight: 'Вес в выборке', redirect_chain: 'Цепочка адресов', state: 'Результат',
+  effective_url: 'Ответивший адрес', reason: 'Основание',
+};
+const words: Record<string, string> = {
+  queued: 'В очереди', running: 'Выполняется', done: 'Готово', failed: 'Ошибка', present: 'Найдена в HTML', reported: 'Импортировано',
+  not_observed: 'Не найдена в HTML', inaccessible: 'Недоступна', blocked: 'Обход ограничен', indexed_active: 'Активна по индексу',
+  new: 'Новая по индексу', lost: 'Потеряна по индексу', crawler: 'Локальная проверка', webmaster_export: 'Импорт вебмастера',
+  common_crawl_wat: 'Архив Common Crawl WAT', common_crawl_warc: 'Архив Common Crawl WARC',
+  empty: 'Без анкора', url: 'URL', brand: 'Брендовый', exact_keyword: 'Точное вхождение', partial_keyword: 'Частичное вхождение',
+  commercial: 'Коммерческий', informational: 'Информационный', generic: 'Общий', unclassified: 'Не классифицирован',
+  donor_concentration: 'Концентрация ссылок с одного донора', commercial_anchor_concentration: 'Концентрация коммерческого анкора',
+  provider_observed_redirect: 'Редирект в индексе', low_provider_authority: 'Низкий InLink Rank донора',
+  link_observed: 'Ссылка обнаружена', link_not_observed_twice: 'Ссылка не найдена в двух обходах', anchor_text_changed: 'Анкор изменился',
+  rel_changed: 'Атрибуты rel изменились', http_status_changed: 'HTTP статус изменился', source_access_changed: 'Доступность изменилась',
+  redirect_loop: 'Цикл перенаправлений', redirect_limit: 'Лимит перенаправлений', out_of_scope: 'За пределами хоста',
+  fetched: 'Получен ответ', unavailable: 'Нет ответа', unparsed: 'HTML не разобран', unlinked_mention: 'Упоминание без ссылки',
+  unverified: 'Не проверено', brand_not_observed: 'Бренд не найден', already_linked: 'Ссылка уже есть', own_site: 'Собственный сайт',
+  high: 'Высокий', review: 'Проверить', sample_heuristic: 'Эвристика выборки',
+};
+const stages: Record<string, string> = { discovered: 'Найдена', shortlisted: 'В отборе', planned: 'Запланирована', contacted: 'Отправлено обращение', in_progress: 'В работе', link_placed: 'Ссылка размещена', verified: 'Проверена', rejected: 'Отклонена' };
+const providerNames: Record<string, string> = { se_ranking: 'SE Ranking', disabled: 'Источник выключен' };
+const number = new Intl.NumberFormat('ru-RU');
 
-function Period({ snapshot }: { snapshot: Snapshot }) {
-  return <p className="linkMeta">Common Crawl · {snapshot.release_id} · период по неделям обхода: {day(snapshot.period_start)} — {day(snapshot.period_end)}. Периоды релизов могут пересекаться.</p>;
+type Row = Record<string, unknown>;
+type Request = <T>(path: string, body?: object) => Promise<T>;
+type Usage = { available: number; monthly_limit: number; accounted: number; held: number; project_limit: number; month: string };
+type Capabilities = { provider: string; reason?: string; reports: Record<string, string[]>; usage: Usage; provider_balance?: { remaining_provider_credits: number; fetched_at: string }; verification_enabled: boolean; unlinked_mentions: string; ai: string };
+type ReportData = { status: string; provider: string; target: string; items: Row[]; loaded: number; received?: number; filtered?: number; fetched_at?: string; fresh?: boolean; next_offset?: number | null; snapshots?: { day: string; metrics: Row }[]; metric_names?: Record<string, string>; start?: string; end?: string };
+type Quote = { max_credits: number; usage: Usage; cache_hit: boolean; report: string; mode: string; target: string; records: number; start?: string; end?: string };
+type Job = { id: string | null; status: string; message?: string; charged?: number };
+type MonitorData = { items: Row[]; next_cursor?: number };
+type Mentions = { status: string; result?: { brand: string; checked: Row[]; has_candidates: boolean } };
+type Internal = { status: string; finished_at?: string; result?: { scope: string; max_pages: number; coverage_complete: boolean; pages: Row[]; checked: Row[]; edges: Row[]; outgoing_checks: Row[]; orphan_candidates: string[]; suggestions: Row[]; anchors: [string, number][] } };
+type Gap = { provider: string; coverage_complete: boolean; total: number; profiles: { target: string; loaded: number; total: number | null; fetched_at?: string; complete: boolean }[]; matrix: { target: string; counts: number[] }[]; items: { domain: string; competitors: string[]; shared: boolean | null; score: number | null; stage: string; action?: string; reasons: string[] }[] };
+
+function value(data: unknown): ReactNode {
+  if (data === null || data === undefined) return '—';
+  if (typeof data === 'number') return number.format(data);
+  if (typeof data === 'boolean') return data ? 'Да' : 'Нет';
+  if (typeof data === 'string') return typeof words[data] === 'string' ? words[data] : data || 'Без анкора';
+  if (Array.isArray(data)) return data.length ? <ul>{data.map((item, i) => <li key={i}>{value(item)}</li>)}</ul> : '—';
+  if (typeof data === 'object') {
+    const item = data as Row;
+    if (item.signal) return <>{value(item.signal)}: {value(item.evidence)}</>;
+    if (item.type) return <>{value(item.type)}{item.after != null ? <>: {value(item.after)}</> : null}</>;
+    return <details><summary>Показать</summary><dl>{Object.entries(item).filter(([, v]) => v != null && v !== '').map(([k, v]) => <div key={k}><dt>{labels[k] || k}</dt><dd>{value(v)}</dd></div>)}</dl></details>;
+  }
+  return '—';
 }
 
-function History({ points }: { points: Point[] }) {
-  const metrics = { incoming: 'Входящие вершины', outgoing: 'Исходящие вершины', pagerank: 'PageRank', harmonic_centrality: 'Harmonic Centrality', authority: 'SEO Assist Authority' } as const;
-  const [metric, setMetric] = useState<keyof typeof metrics>('incoming');
-  const measurement = (p: Point) => metric === 'authority' ? p.authority?.score : p[metric];
-  const max = Math.max(...points.map(p => measurement(p) ?? 0), Number.EPSILON);
-  const coords = points.map((p, i) => ({ x: 12 + i * 596 / Math.max(1, points.length - 1), y: measurement(p) == null ? null : 128 - 116 * (measurement(p)! / max) }));
-  return <><label className="linkField">Метрика<select value={metric} onChange={e => setMetric(e.target.value as keyof typeof metrics)}>{Object.entries(metrics).map(([k, label]) => <option key={k} value={k}>{label}</option>)}</select></label>
-    {coords.some(p => p.y !== null) && <svg className="linkTrend" viewBox="0 0 620 140" role="img" aria-label={`Наблюдения: ${metrics[metric]}. Точные значения приведены в таблице.`}>
-      {[12, 51, 89, 128].map(y => <line key={y} className="gridline" x1="12" y1={y} x2="608" y2={y}/>)}
-      {coords.map((p, i) => p.y === null ? null : <g key={points[i].snapshot.release_id}>{i > 0 && coords[i - 1].y !== null && <line x1={coords[i - 1].x} y1={coords[i - 1].y!} x2={p.x} y2={p.y} stroke="currentColor" strokeWidth="2"/>}<circle cx={p.x} cy={p.y} r="4" fill="currentColor"><title>{day(points[i].snapshot.period_end)}: {number(measurement(points[i]), 4)}</title></circle></g>)}
-    </svg>}
-    <div className="tableScroll"><table><thead><tr><th>Конец периода</th><th>Входящие</th><th>Исходящие</th><th>PageRank</th><th>Harmonic Centrality</th></tr></thead><tbody>{points.map((p, i) => <tr key={p.snapshot.release_id}><td>{day(p.snapshot.period_end)}<br/><small>{p.snapshot.release_id}</small></td><td>{number(p.incoming)}{p.incoming != null && i > 0 && points[i - 1].incoming != null && <small> ({Intl.NumberFormat('ru', { signDisplay: 'exceptZero' }).format(p.incoming - points[i - 1].incoming!)})</small>}</td><td>{number(p.outgoing)}</td><td>{number(p.pagerank, 4)}</td><td>{number(p.harmonic_centrality, 4)}</td></tr>)}</tbody></table></div></>;
+function Table({ columns, rows, action, metrics }: { columns: string[]; rows: Row[]; action?: (row: Row) => ReactNode; metrics?: Record<string, string> }) {
+  return <div className="tableScroll"><table><thead><tr>{columns.map(col => <th scope="col" key={col}>{metrics?.[col] ?? labels[col] ?? col}</th>)}{action && <th scope="col">Действие</th>}</tr></thead><tbody>
+    {rows.map((row, i) => <tr key={String(row.id ?? i)}>{columns.map(col => <td className={col.includes('url') ? 'linkUrl' : undefined} key={col}>{value(row[col])}</td>)}{action && <td>{action(row)}</td>}</tr>)}
+  </tbody></table></div>;
 }
 
-function LocalGraph({ center, rows, outgoing }: { center: string; rows: Relation[]; outgoing: boolean }) {
-  const links = rows.slice(0, 6);
-  if (!links.length) return null;
-  return <svg className="linkGraph" viewBox="0 0 620 180" role="img" aria-label={`${outgoing ? 'Исходящие связи' : 'Входящие связи'}: ${links.map(x => x.name).join(', ')}`}>
-    {links.map((x, i) => { const y = (i + 1) * 180 / (links.length + 1); return <g key={`${x.name}-${i}`}><path d={`M230 ${y} C320 ${y} 315 90 400 90`} stroke="var(--line)" fill="none" strokeWidth="2"/><circle cx="230" cy={y} r="4" fill="currentColor"/><text x="217" y={y + 4} textAnchor="end">{x.name.length > 25 ? `${x.name.slice(0, 24)}…` : x.name}</text></g>; })}
-    <circle cx="400" cy="90" r="7" fill="currentColor"/><text x="415" y="94">{center.length > 25 ? `${center.slice(0, 24)}…` : center}</text>
-  </svg>;
+function Trend({ points }: { points: { date: string; value: number }[] }) {
+  const maximum = Math.max(...points.map(point => point.value), 1);
+  const xy = points.map((point, i) => [16 + 368 * i / Math.max(points.length - 1, 1), 100 - 84 * point.value / maximum]);
+  return <div><svg viewBox="0 0 400 112" className="linkTrend" role="img" aria-label={`Динамика: ${points[0].value} → ${points.at(-1)?.value}`}>
+    <polyline fill="none" stroke="currentColor" strokeWidth="2" points={xy.map(([x, y]) => `${x},${y}`).join(' ')}/>
+    {xy.map(([x, y], i) => <circle key={i} cx={x} cy={y} r="2" fill="currentColor"><title>{points[i].date}: {points[i].value}</title></circle>)}
+  </svg><p className="linkMeta">{points[0].date} · {points.at(-1)?.date}</p></div>;
 }
 
-export default function Backlinks({ projectDomain, request }: { projectDomain?: string; request: Requester }) {
-  const [draft, setDraft] = useState<string>();
-  const [domain, setDomain] = useState('');
-  const [tab, setTab] = useState<Tab>('overview');
-  const [kind, setKind] = useState('domain');
-  const [release, setRelease] = useState('');
-  const [zone, setZone] = useState('');
-  const [sort, setSort] = useState('graph');
-  const [reciprocal, setReciprocal] = useState(false);
-  const [riskOnly, setRiskOnly] = useState(false);
-  const [historyAuthority, setHistoryAuthority] = useState(false);
-  const [cursors, setCursors] = useState<string[]>(['0']);
-  const [profile, setProfile] = useState<Profile>();
-  const [listing, setListing] = useState<Page>();
-  const [history, setHistory] = useState<Point[]>();
-  const [distribution, setDistribution] = useState<{ tlds: Record<string, number>; centrality: Record<string, number>; tld_concentration_hhi: number | null }>();
-  const [edge, setEdge] = useState<{ source_entity: string; items: { release_id: string; status: string; period_end: string }[] }>();
-  const [sources, setSources] = useState<Source>();
-  const [evidence, setEvidence] = useState<Verified>();
-  const [gap, setGap] = useState<Gap>();
-  const [competitors, setCompetitors] = useState('');
-  const [gapGroup, setGapGroup] = useState('opportunity');
-  const [gapHistory, setGapHistory] = useState(false);
-  const [url, setUrl] = useState('');
-  const [message, setMessage] = useState('');
-  const [error, setError] = useState('');
+const defaults = { search: '', follow: '', state: '', authority: '', since: '', destination: '', sort: 'default', group: false };
+const statusText = (provider: string) => providerNames[provider] ?? provider;
+
+export default function Backlinks({ project, request, initialTab = 'overview' }: { project: Project; request: Request; initialTab?: Tab }) {
+  const path = `/projects/${project.id}/links`;
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const [type, setType] = useState(reportTabs[initialTab]?.[0] ?? 'summary');
+  const [target, setTarget] = useState('');
+  const [mode, setMode] = useState('domain');
+  const [records, setRecords] = useState('');
+  const [start, setStart] = useState('');
+  const [end, setEnd] = useState('');
+  const [scope, setScope] = useState<{ target: string; mode: string; records?: number; start?: string; end?: string }>({ target: '', mode: 'domain' });
+  const [filters, setFilters] = useState(defaults);
+  const [ready, setReady] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const [caps, setCaps] = useState<Capabilities>();
+  const [data, setData] = useState<ReportData>();
+  const [loading, setLoading] = useState(false);
+  const [revision, reload] = useState(0);
+  const [notice, setNotice] = useState('');
+  const [err, setError] = useState('');
+  const [quote, setQuote] = useState<Quote>();
+  const [job, setJob] = useState<Job>();
   const [busy, setBusy] = useState(false);
-  const [verifying, setVerifying] = useState(false);
-  const [refresh, setRefresh] = useState(0);
-  const cursor = cursors.at(-1)!;
-  const query = new URLSearchParams({ domain });
-  const level = tab === 'referring-hosts' ? 'host' : ['referring-domains', 'gap'].includes(tab) ? 'domain' : kind;
-  const qProfile = new URLSearchParams({ domain, kind: level, ...(release && { release }) }).toString();
-  const qList = new URLSearchParams({ domain, kind: level, sort, reciprocal: String(reciprocal), risk_only: String(riskOnly), after: cursor, ...(zone && { zone }), ...(release && { release }) }).toString();
-  const csvQuery = new URLSearchParams(qList);
-  if (listing?.snapshot) csvQuery.set('release', listing.snapshot.release_id);
-  csvQuery.set('format', 'csv');
-  const activeReleases = sources?.releases.filter(row => row.levels[level]?.active) ?? [];
-  const pageSnapshot = profile?.snapshot ?? listing?.snapshot ?? history?.at(-1)?.snapshot ?? gap?.snapshot;
-  const canPrev = cursors.length > 1;
+  const [donor, setDonor] = useState('');
+  const [destination, setDestination] = useState('');
+  const [interval, setIntervalHours] = useState('');
+  const [monitors, setMonitors] = useState<MonitorData>();
+  const [before, setBefore] = useState<number>();
+  const [internal, setInternal] = useState<Internal>();
+  const [brand, setBrand] = useState('');
+  const [mentions, setMentions] = useState<Mentions>();
+  const [competitors, setCompetitors] = useState('');
+  const [comparison, setComparison] = useState<Gap>();
+  const [gapOffset, setGapOffset] = useState(0);
+  const [submittedRivals, setSubmittedRivals] = useState<string[]>([]);
 
+  const pending = job?.status === 'queued' || job?.status === 'running';
+  const configKey = `links-filters:${project.id}`;
   useEffect(() => {
-    let stale = false;
-    request<Source>('/backlinks/data-sources').then(data => { if (!stale) setSources(data); }).catch(err => { if (!stale && tab === 'data-sources') setError(err.message); });
-    return () => { stale = true; };
-  }, [request, refresh, tab]);
+    try { setFilters({ ...defaults, ...JSON.parse(localStorage.getItem(configKey) ?? '{}') }); } catch { /* default filters */ }
+    setReady(true);
+  }, [configKey]);
+  useEffect(() => { if (ready) try { localStorage.setItem(configKey, JSON.stringify(filters)); } catch { /* browser storage optional */ } }, [configKey, filters, ready]);
+  useEffect(() => {
+    let active = true;
+    request<Capabilities>(path + '/capabilities').then(result => { if (active) setCaps(result); }).catch(e => { if (active) setError(e.message); });
+    return () => { active = false; };
+  }, [path, request, revision]);
 
-  useEffect(() => {
-    let stale = false;
-    if (!domain || tab === 'data-sources' || tab === 'gap') return;
-    setBusy(true); setError(''); setProfile(undefined); setListing(undefined); setHistory(undefined); setEvidence(undefined); setDistribution(undefined); setEdge(undefined);
-    async function load() {
-      if (tab === 'overview' || tab === 'authority') {
-        const value = await request<Profile>(`/backlinks/${tab}?${qProfile}`);
-        if (!stale) setProfile(value);
-      } else if (tab === 'history') {
-        const value = await request<{ items: Point[] }>(`/backlinks/history?domain=${encodeURIComponent(domain)}&kind=${level}&include_authority=${historyAuthority}`);
-        if (!stale) setHistory(value.items);
-      } else if (tab === 'verified') {
-        const value = await request<Verified>(`/backlinks/verified?domain=${encodeURIComponent(domain)}${cursor === '0' ? '' : `&before=${cursor}`}`);
-        if (!stale) setEvidence(value);
-      } else {
-        const value = await request<Page>(`/backlinks/${tab}?${qList}`);
-        if (!stale) setListing(value);
-      }
+  const query = new URLSearchParams({ report: type, target: scope.target, mode: scope.mode, offset: String(offset), limit: '25' });
+  if (scope.records && listReports.has(type)) query.set('records', String(scope.records));
+  if (dated.has(type)) {
+    if (scope.start) query.set('start', scope.start);
+    if (scope.end) query.set('end', scope.end);
+  }
+  if (tab !== 'overview') {
+    query.set('sort', filters.sort);
+    if (filters.search) query.set('q', filters.search);
+    if (filters.authority) query.set('authority', filters.authority);
+    if (linkReports.has(type)) {
+      if (filters.follow) query.set('follow', filters.follow);
+      if (filters.state && (type === 'changes') === (filters.state !== 'indexed_active')) query.set('state', filters.state);
+      if (filters.destination) query.set('target_url', filters.destination);
+      if (filters.since) query.set('found_since', filters.since);
+      if (filters.group && tab !== 'risk') query.set('group', 'true');
     }
-    load().catch(err => { if (!stale) setError(err.message); }).finally(() => { if (!stale) setBusy(false); });
-    return () => { stale = true; };
-  }, [request, domain, level, tab, qProfile, qList, cursor, refresh, historyAuthority]);
+  }
+  if (tab === 'risk') query.set('review', 'true');
+  const params = query.toString();
+  useEffect(() => {
+    if (!reportTabs[tab]) return;
+    let active = true;
+    setLoading(true);
+    setData(undefined);
+    request<ReportData>(path + '/report?' + params).then(result => { if (active) setData(result); })
+      .catch(e => { if (active) setError(e.message); }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [tab, params, revision, path, request]);
 
-  function choose(value: Tab) {
-    setTab(value); setGap(undefined); setListing(undefined); setProfile(undefined); setHistory(undefined); setEvidence(undefined); setDistribution(undefined); setEdge(undefined);
-    setRelease(''); setZone(''); setSort('graph'); setReciprocal(false); setRiskOnly(false); setHistoryAuthority(false); setError(''); setMessage(''); setBusy(false); setCursors(['0']);
+  useEffect(() => {
+    if (!pending || !job?.id) return;
+    let active = true;
+    const timer = window.setTimeout(() => request<Job>(`${path}/jobs/${job.id}`).then(result => {
+      if (!active) return;
+      setJob(result);
+      if (result.status === 'done') reload(n => n + 1);
+    }).catch(e => { if (active) { setError(e.message); setJob(undefined); } }), 1500);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [job, pending, request, path]);
+
+  useEffect(() => {
+    if (tab !== 'monitors' && tab !== 'internal' && tab !== 'opportunities') return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function get() {
+      try {
+        if (tab === 'monitors') {
+          const result = await request<MonitorData>(path + '/monitors' + (before ? `?before=${before}` : ''));
+          if (active) setMonitors(result);
+        } else if (tab === 'internal') {
+          const result = await request<Internal>(path + '/internal-audit');
+          if (active) setInternal(result);
+        } else {
+          const result = await request<Mentions>(path + '/mentions');
+          if (active) setMentions(result);
+        }
+        if (active && !before) timer = setTimeout(get, 5000);
+      } catch (e) { if (active) setError((e as Error).message); }
+    }
+    void get();
+    return () => { active = false; clearTimeout(timer); };
+  }, [tab, before, revision, request, path]);
+
+  function choose(next: Tab) {
+    setTab(next); setType(reportTabs[next]?.[0] ?? 'summary'); setOffset(0); setError(''); setQuote(undefined); setNotice('');
+    setData(undefined); setComparison(undefined); setBefore(undefined);
   }
-  async function compare(event: React.FormEvent, offset = 0) {
-    event.preventDefault(); setBusy(true); setError(''); setGap(undefined);
-    try { setGap(await request<Gap>('/backlinks/gap', { domain, competitors: competitors.split(/[\s,;]+/).filter(Boolean), group: gapGroup, offset, include_history: gapHistory, ...(release && { release }) })); setCursors([String(offset)]); }
-    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  function applyScope(e: FormEvent) {
+    e.preventDefault(); setError(''); setQuote(undefined); setComparison(undefined); setOffset(0);
+    setScope({ target: target.trim(), mode, records: records ? Number(records) : undefined, start: start || undefined, end: end || undefined });
   }
-  async function enqueue(event: React.FormEvent) {
-    event.preventDefault(); setVerifying(true); setError(''); setMessage('');
-    try { await request('/backlinks/verify', { domain, source_url: url }); setMessage('Проверка добавлена в очередь. Обновите список для просмотра результата.'); setUrl(''); setCursors(['0']); setRefresh(x => x + 1); }
-    catch (e) { setError((e as Error).message); } finally { setVerifying(false); }
+  function filter(key: keyof typeof defaults, term: string | boolean) { setOffset(0); setError(''); setFilters(old => ({ ...old, [key]: term })); }
+  async function action(fn: () => Promise<void>) {
+    setBusy(true); setError(''); setNotice('');
+    try { await fn(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
-  async function showEdge(donor: string) {
-    setError(''); setEdge(undefined);
-    try { setEdge(await request(`/backlinks/edge-history?${new URLSearchParams({ domain, donor, kind: level })}`)); }
-    catch (e) { setError((e as Error).message); }
+  async function estimate(report = type) {
+    await action(async () => {
+      setQuote(await request<Quote>(path + '/estimate', { report, target: scope.target, mode: scope.mode,
+        records: listReports.has(report) ? scope.records : undefined, start: dated.has(report) ? scope.start : undefined, end: dated.has(report) ? scope.end : undefined }));
+    });
   }
+  async function confirm() {
+    if (!quote) return;
+    await action(async () => {
+      const result = await request<Job>(path + '/refresh', { ...quote, token: crypto.randomUUID(), approved: true });
+      setJob(result); setQuote(undefined);
+      if (result.status === 'cached') { setNotice('Сохранённый отчёт ещё актуален. Кредиты не списаны.'); reload(n => n + 1); }
+    });
+  }
+  const rivals = competitors.trim().split(/[\s,;]+/).filter(Boolean);
+  async function compare(nextOffset = 0, selected = rivals) {
+    await action(async () => {
+      setComparison(await request<Gap>(path + '/gap', { target: scope.target, competitors: selected, records: scope.records, offset: nextOffset, opportunities: tab === 'opportunities' }));
+      setGapOffset(nextOffset); setSubmittedRivals(selected);
+    });
+  }
+  function openMonitor(row: Row) { setDonor(String(row.source_url)); setDestination(String(row.target_url)); choose('monitors'); }
+
+  const overviewRow = data?.items[0];
+  const numericCols = type === 'summary' || type === 'metrics' || type === 'subnets' || type.endsWith('_authority');
+  const overviewMetric = ['domain_authority_history', 'page_authority_history'].includes(type) ? type.replace('_history', '') : 'backlinks';
+  const points = (type === 'summary' ? (data?.snapshots ?? []).map(({ day, metrics }) => ({ date: day, value: metrics.backlinks }))
+    : (data?.items ?? []).map(row => ({ date: String(row.date), value: row[overviewMetric] })))
+    .filter((p): p is { date: string; value: number } => typeof p.value === 'number').sort((a, b) => a.date.localeCompare(b.date));
+  const listings = linkReports.has(type) && !filters.group;
+  const columns = tab === 'risk' ? ['source_url', 'target_url', 'risk_score', 'confidence', 'priority', 'reasons', 'recommendation', 'expected_effect'] : listings
+    ? ['source_url', 'target_url', 'anchor_text', 'is_follow', 'source_domain_authority', 'first_seen_at', 'status', 'lost_at']
+    : type === 'anchors' ? ['anchor_text', 'category', 'backlinks', 'referring_domains', 'follow', 'nofollow']
+    : type === 'ips' ? ['ip', 'backlinks', 'referring_domains', 'first_seen_at']
+    : type === 'pages' ? ['url', 'backlinks', 'referring_domains', 'follow', 'nofollow']
+    : dated.has(type) && !listReports.has(type) ? ['date', ...(type.endsWith('counts') ? ['new', 'lost'] : [overviewMetric])]
+    : ['domain', 'backlinks', 'follow', 'domain_authority', 'first_seen_at', ...(type === 'domain_changes' ? ['status', 'event_at'] : [])];
 
   return <div className="linkWorkspace">
-    <form className="panel linkBar" onSubmit={e => { e.preventDefault(); const value = (draft ?? projectDomain ?? '').trim(); if (!value) return; setDomain(value); setGap(undefined); setCursors(['0']); setRelease(''); setError(''); setMessage(''); setRefresh(x => x + 1); if (tab === 'data-sources') choose('overview'); }}>
-      <label className="linkField">Домен или хост<input value={draft ?? projectDomain ?? ''} onChange={e => setDraft(e.target.value)} placeholder="edumaia.ru" maxLength={2048} required /></label>
-      <button className="primary" type="submit"><MagnifyingGlass size={17}/> Анализировать</button>
-    </form>
-    <nav className="chartTabs linkTabs" aria-label="Ссылочные отчёты">{Object.entries(tabs).map(([key, title]) => <button key={key} type="button" disabled={busy} aria-pressed={tab === key} onClick={() => choose(key as Tab)}>{title}</button>)}</nav>
-    {error && <p className="error" role="alert">{error}</p>}
-    {message && <p role="status">{message}</p>}
-    {tab === 'data-sources' ? <section className="panel linkPanel"><div className="panelHead"><div><h2>Состояние индекса</h2><p>Common Crawl · проверка каталога: {day(sources?.control.checked_at)}</p></div><button className="secondary" onClick={() => setRefresh(x => x + 1)}>Обновить</button></div>
-      {!sources ? <div className="skeleton" aria-label="Загрузка статуса"/> : <><p>{sources.releases.length} релизов · {sources.published_releases} опубликованных релизов ({sources.published_levels} уровней) · {sources.control.paused ? 'импорт приостановлен' : 'импорт не приостановлен'}</p>
-        {sources.control.discovery_error && <p className="formError">{sources.control.discovery_error}</p>}
-        <div className="tableScroll"><table><thead><tr><th>Задача</th><th>Состояние</th><th>Файлы</th><th>Загружено, МиБ</th><th>Записи</th><th>Ошибка</th></tr></thead><tbody>{sources.imports.map((job, i) => <tr key={`${job.release_id}-${i}`}><td>{job.release_id}<br/>{job.kind} · {job.phase}</td><td>{states[job.status] ?? job.status}</td><td>{job.ready} / {job.files}</td><td>{number(job.downloaded / 1048576, 4)}{job.bytes > 0 ? ` / ${number(job.bytes / 1048576, 4)}` : ''}{job.avg_bytes_per_sec > 0 && <><br/><small>{number(job.avg_bytes_per_sec / 1048576, 3)} МиБ/с в среднем по задаче</small></>}</td><td>{number(job.records)}</td><td>{job.error ?? '—'}</td></tr>)}</tbody></table></div>
-        {!sources.imports.length && <p className="linkMeta">Задач импорта пока нет.</p>}
-        <details><summary>Релизы Common Crawl</summary><div className="tableScroll"><table><thead><tr><th>Релиз</th><th>Период по</th><th>Манифест</th><th>Домены</th><th>Хосты</th></tr></thead><tbody>{sources.releases.map(r => <tr key={r.release_id}><td>{r.release_id}</td><td>{day(r.period_end)}</td><td>{r.manifest_error ?? (r.manifest_ready ? 'Готов' : 'Ожидает')}</td>{['domain','host'].map(k => <td key={k}>{r.levels[k]?.active ? r.levels[k].ranks ? 'Граф и ранги' : 'Граф' : 'Не опубликован'}</td>)}</tr>)}</tbody></table></div></details>
-        <p className="linkMeta">Запуск, пауза, возобновление и откат доступны оператору через CLI на сервере.</p></>}
-    </section> : !domain ? <section className="panel empty"><span className="tile purple"><LinkSimple size={21}/></span><h2>Чей ссылочный профиль посмотреть?</h2><p>Введите любой домен. Владение сайтом подтверждать не нужно. Графовые связи и проверенные гиперссылки показываются отдельно.</p></section> : <section className="panel linkPanel" aria-busy={busy}>
-      <div className="panelHead"><div><h2>{tabs[tab]} · {domain}</h2><p>{tab === 'verified' ? 'Наблюдения на уровне конкретной страницы' : 'Наблюдаемые связи, не подтверждённые SEO ссылки'}</p></div>{listTabs.includes(tab) && listing?.snapshot && <a className="secondary" href={`/api/v1/backlinks/${tab}?${csvQuery}`}><DownloadSimple size={17}/> CSV страницы</a>}</div>
-      {['overview','history','authority','outgoing','new','lost'].includes(tab) && <div className="scopeActions linkControls" aria-label="Уровень графа"><button className="secondary" aria-pressed={kind === 'domain'} disabled={busy} onClick={() => { setKind('domain'); setRelease(''); setCursors(['0']); }}>Домены</button><button className="secondary" aria-pressed={kind === 'host'} disabled={busy} onClick={() => { setKind('host'); setRelease(''); setCursors(['0']); }}>Точный хост</button></div>}
-      {tab !== 'verified' && tab !== 'history' && activeReleases.length > 0 && <label className="linkField">Релиз<select value={release} onChange={e => { setRelease(e.target.value); setCursors(['0']); setGap(undefined); }}><option value="">Последний опубликованный</option>{activeReleases.map(r => <option value={r.release_id} key={r.release_id}>{r.release_id}</option>)}</select></label>}
-      {busy && <div className="skeleton" aria-label="Загрузка ссылочных данных"/>}
-      {pageSnapshot && !busy && <Period snapshot={pageSnapshot}/>}
-      {profile && !profile.snapshot && <p className="tableEmpty">Ни одного среза для этого уровня пока не опубликовано. Это не означает, что связей нет.</p>}
-      {profile?.snapshot && !profile.observed && <p className="tableEmpty">Домен или хост не наблюдался в этом срезе Common Crawl. Это не означает, что у него нет ссылок.</p>}
-      {profile?.observed && <><div className="linkNumbers">{[['Входящие вершины', profile.incoming], ['Исходящие вершины', profile.outgoing], ['SEO Assist Authority', profile.authority?.score]].map(([label, value]) => <div key={String(label)}><span>{label}</span><strong>{number(value as number | null)}</strong></div>)}</div>
-        <p className="linkMeta">PageRank: {number(profile.pagerank, 5)} · Harmonic Centrality: {number(profile.harmonic_centrality, 5)}. Вершины графа могут включать технические связи.</p>
-        {profile.authority && <details open={tab === 'authority'}><summary>Как рассчитан авторитет</summary><p>Версия: {profile.authority.version}. Доля доступных признаков: {number(profile.authority.coverage * 100)}%. Отсутствующие признаки не считаются нулём.</p><dl className="linkTerms">{Object.entries(profile.authority.features).map(([name, value]) => <div key={name}><dt>{({ cc_centrality: 'Центральность Common Crawl', referring_entities: 'Число входящих вершин', donor_strength: 'Центральность доноров', tld_diversity: 'Разнообразие зон', degree_stability: 'Стабильность входящих вершин' } as Record<string, string>)[name] ?? name}</dt><dd>{number(value, 3)}</dd></div>)}</dl>{profile.authority.flags.length > 0 && <p>Исходящих связей необычно много относительно входящих. Это не доказательство спама.</p>}</details>}
-        {level === 'domain' && tab === 'overview' && <button className="secondary" onClick={async () => { setError(''); try { setDistribution(await request(`/backlinks/distribution?${query}${release ? `&release=${release}` : ''}`)); } catch (e) { setError((e as Error).message); } }}>Показать распределение доноров</button>}
-        {distribution && <details open><summary>Распределение доменов</summary><p>Концентрация по зонам (HHI): {number(distribution.tld_concentration_hhi, 4)}.</p><dl className="linkTerms">{Object.entries(distribution.tlds).sort((a,b) => b[1]-a[1]).slice(0,20).map(([name,n]) => <div key={name}><dt>.{name}</dt><dd>{number(n)}</dd></div>)}</dl><p>По центральности: {Object.entries(distribution.centrality).map(([k, n]) => `${k === 'no_data' ? 'нет ранга' : `${k}–${Number(k) + 20}`}: ${number(n)}`).join(' · ')}</p></details>}
+    <nav className="chartTabs linkTabs" aria-label="Ссылочные отчёты">{Object.entries(tabs).map(([key, title]) => <button key={key} type="button" aria-pressed={tab === key} onClick={() => choose(key as Tab)}>{title}</button>)}</nav>
+    {err && <div role="alert" className="error">{err}</div>}
+    {notice && <p role="status" className="linkMeta">{notice}</p>}
+    {job && job.status !== 'cached' && <p role="status" className="linkMeta">Задание: {words[job.status] ?? job.status}{job.message ? `. ${job.message}` : ''}{job.charged != null ? `. Учтено кредитов: ${job.charged}` : ''}.</p>}
+    {(reportTabs[tab] || tab === 'gap' || tab === 'opportunities') && <form className="panel linkBar" onSubmit={applyScope}>
+      <label className="linkField">Сайт или URL<input value={target} onChange={e => setTarget(e.target.value)} placeholder={project.domain} maxLength={2048}/></label>
+      {reportTabs[tab] && <label className="linkField">Область<select value={mode} onChange={e => setMode(e.target.value)}><option value="domain">Домен и поддомены</option><option value="host">Точный хост</option><option value="url">Точный URL</option></select></label>}
+      {(listReports.has(type) || !reportTabs[tab]) && <label className="linkField">Строк на сбор<input value={records} onChange={e => setRecords(e.target.value)} type="number" min={1} max={1000} placeholder="По настройкам"/></label>}
+      {dated.has(type) && <><label className="linkField">С даты<input type="date" value={start} onChange={e => setStart(e.target.value)}/></label><label className="linkField">По дату<input type="date" value={end} onChange={e => setEnd(e.target.value)}/></label></>}
+      <button className="secondary">Применить область</button>
+    </form>}
+    {caps && (reportTabs[tab] || tab === 'gap' || tab === 'opportunities') && <section className="panel linkPanel" aria-label="Бюджет ссылочных данных">
+      <div className="panelHead"><h2>{statusText(caps.provider)}</h2>{!caps.reason && <button className="secondary" disabled={busy || pending} onClick={() => void estimate('balance')}>Проверить остаток у провайдера</button>}</div>
+      <p className="linkMeta">{caps.reason ?? `Доступно для проекта: ${number.format(caps.usage.available)} кредитов. В рабочем пространстве учтено ${number.format(caps.usage.accounted)} из ${number.format(caps.usage.monthly_limit)}, в резерве ${number.format(caps.usage.held)}.`}
+        {caps.provider_balance && ` Баланс провайдера: ${number.format(caps.provider_balance.remaining_provider_credits)} · ${new Date(caps.provider_balance.fetched_at).toLocaleString('ru-RU')}.`}</p>
+    </section>}
+    {quote && <section className="panel linkPanel" aria-label="Подтверждение обновления"><h2>Подтверждение сбора</h2>
+      <p>{reports[quote.report] ?? 'Баланс'}{quote.target && ` · ${quote.target}`} · до <strong>{quote.max_credits} кредитов</strong>{quote.start && ` · ${quote.start} — ${quote.end}`}. {quote.cache_hit ? 'Будет использован сохранённый срез.' : 'Включая возможные повторы.'}</p>
+      <div className="linkControls"><button className="primary" disabled={busy || quote.max_credits > quote.usage.available} onClick={() => void confirm()}>Подтвердить сбор</button><button className="secondary" disabled={busy} onClick={() => setQuote(undefined)}>Отменить</button></div>
+    </section>}
+    {reportTabs[tab] && <section className="panel linkPanel">
+      <div className="panelHead"><h2>{tabs[tab]}</h2><button className="primary" disabled={busy || pending || !caps?.reports[type]?.includes(scope.mode)} onClick={() => void estimate()}>Оценить обновление</button></div>
+      <p className="linkMeta">Область: {scope.target || project.domain}. Индекс поставщика не подтверждает наличие ссылки в живом HTML.{tab === 'risk' && ' Сигналы относятся к выборке, не доказывают спам или санкции.'}</p>
+      {reportTabs[tab]!.length > 1 && <label className="linkField">Отчёт<select value={type} onChange={e => { setType(e.target.value); setQuote(undefined); setOffset(0); setError(''); }}>{reportTabs[tab]!.map(key => <option key={key} value={key}>{reports[key]}</option>)}</select></label>}
+      {caps && !caps.reason && !caps.reports[type]?.includes(scope.mode) && <p className="linkMeta">Отчёт недоступен для этой области. Измените режим анализа.</p>}
+      {(listReports.has(type) && tab !== 'overview') && <div className="linkControls" aria-label="Фильтры сохранённой выборки">
+        <label className="linkField">Поиск в выборке<input value={filters.search} maxLength={200} onChange={e => filter('search', e.target.value)}/></label>
+        <label className="linkField">Сортировка<select value={filters.sort} onChange={e => filter('sort', e.target.value)}><option value="default">Как у источника</option><option value="authority">По авторитетности</option><option value="recent">По дате</option><option value="links">По количеству ссылок</option></select></label>
+        {type !== 'anchors' && <label className="linkField">Минимум: {data?.metric_names?.source_domain_authority ?? data?.metric_names?.domain_authority ?? 'авторитетность домена'}<input type="number" min={0} max={100} value={filters.authority} onChange={e => filter('authority', e.target.value)}/></label>}
+        {linkReports.has(type) && <><label className="linkField">Follow<select value={filters.follow} onChange={e => filter('follow', e.target.value)}><option value="">Любые</option><option value="follow">Follow</option><option value="nofollow">Nofollow</option></select></label>
+          {type === 'changes' && <label className="linkField">Статус<select value={filters.state} onChange={e => filter('state', e.target.value)}><option value="">Любой</option><option value="new">Новые</option><option value="lost">Потерянные</option></select></label>}
+          <label className="linkField">Обнаружены с<input type="date" value={filters.since} onChange={e => filter('since', e.target.value)}/></label>
+          <label className="linkField">Точный целевой URL<input type="url" value={filters.destination} onChange={e => filter('destination', e.target.value)}/></label>
+          {tab !== 'risk' && <label><input type="checkbox" checked={filters.group} onChange={e => filter('group', e.target.checked)}/> По донорам</label>}</>}
+      </div>}
+      {loading && <div className="skeleton" role="status" aria-label="Загрузка отчёта"/>}
+      {!loading && data?.status === 'not_fetched' && <div className="empty"><h3>Срез ещё не собран</h3><p>Выберите область и оцените обновление. Открытие вкладки не расходует кредиты.</p></div>}
+      {data?.fetched_at && <><p className="linkMeta">{statusText(data.provider)} · {new Date(data.fetched_at).toLocaleString('ru-RU')} · сохранено {data.loaded} из {data.received ?? data.loaded} полученных записей{data.status === 'partial' ? ' · неполная выборка' : ''}{!data.fresh ? ' · кеш устарел' : ''}{data.start ? ` · ${data.start} — ${data.end}` : ''}.</p>
+        {points.length > 1 && <Trend points={points}/>}
+        {points.length > 1 && type === 'summary' && <p>Изменение к предыдущему срезу: {number.format(points.at(-1)!.value - points.at(-2)!.value)} ссылок.</p>}
+        {numericCols && overviewRow && <><div className="linkNumbers">{Object.keys(labels).filter(key => key in overviewRow && !Array.isArray(overviewRow[key])).map(key => <div key={key}><span>{data.metric_names?.[key] ?? labels[key]}</span><strong>{value(overviewRow[key])}</strong></div>)}</div>
+          {Object.entries({ top_anchors: 'Ведущие анкоры по ссылкам', top_anchor_domains: 'Ведущие анкоры по доменам', top_pages: 'Ведущие страницы', top_tlds: 'Ведущие доменные зоны', top_countries: 'Ведущие страны' }).map(([key, title]) => Array.isArray(overviewRow[key]) && <details key={key}><summary>{title}</summary><Table rows={overviewRow[key] as Row[]} columns={['label', 'count']}/></details>)}</>}
+        {!numericCols && data.items.length > 0 && <Table rows={data.items} columns={columns} metrics={data.metric_names} action={(listings || tab === 'risk') && caps?.verification_enabled ? row => <button type="button" className="secondary" onClick={() => openMonitor(row)}>В мониторинг</button> : undefined}/>}
+        {data.items.length === 0 && <p>{tab === 'risk' ? 'В этой выборке нет сигналов по текущим правилам.' : 'По выбранным условиям нет строк.'}</p>}
+        {!numericCols && <div className="linkControls"><button className="secondary" disabled={offset === 0} onClick={() => setOffset(n => Math.max(0, n - 25))}>Назад</button><button className="secondary" disabled={data.next_offset == null} onClick={() => setOffset(data.next_offset!)}>Далее</button>
+          <a className="secondary" href={`/api/v1${path}/report?${params}&format=csv`} download>CSV этой страницы</a></div>}
       </>}
-      {listTabs.includes(tab) && <div className="scopeActions linkControls"><label className="linkField">Зона<select value={zone} disabled={busy} onChange={e => { setZone(e.target.value); setCursors(['0']); }}>{['','ru','xn--p1ai','su','com','org','net','edu','io'].map(z => <option key={z} value={z}>{z ? `.${z === 'xn--p1ai' ? 'рф' : z}` : 'Все зоны'}</option>)}</select></label><label className="linkField">Порядок<select value={sort} disabled={busy} onChange={e => { setSort(e.target.value); setCursors(['0']); }}><option value="graph">Порядок графа</option><option value="authority">Центральность донора</option></select></label><label className="check"><input type="checkbox" checked={reciprocal} disabled={busy} onChange={e => { setReciprocal(e.target.checked); setCursors(['0']); }}/> Только взаимные</label><label className="check"><input type="checkbox" checked={riskOnly} disabled={busy} onChange={e => { setRiskOnly(e.target.checked); setCursors(['0']); }}/> Аномально много исходящих</label></div>}
-      {listing && <>{!listing.snapshot ? <p className="tableEmpty">Срез ещё не опубликован.</p> : listing.comparison_available === false && ['new','lost'].includes(tab) ? <p className="tableEmpty">Для сравнения нужен ещё один опубликованный срез.</p> : <>
-        {['new','lost'].includes(tab) && <p className="linkMeta">Сопоставление с {listing.previous_release}. Исчезновение ребра не доказывает удаления ссылки.</p>}
-        {listing.items.length > 0 ? <><div className="tableScroll"><table><thead><tr><th>{tab === 'outgoing' ? 'Назначение' : 'Источник'}</th><th>Зона</th><th>Центральность</th><th>Взаимная</th><th>Наблюдение</th></tr></thead><tbody>{listing.items.map((r, i) => <tr key={`${r.name}-${i}`}><td>{['referring-domains','new','lost'].includes(tab) ? <button className="textButton" onClick={() => showEdge(r.name)}>{r.name}</button> : r.name}</td><td>.{r.tld}</td><td>{number(r.centrality_score == null ? null : r.centrality_score * 100, 3)}</td><td>{r.reciprocal ? 'Да' : 'Нет'}</td><td>{states[r.status]}{r.anomaly && <><br/><small>Аномальное соотношение исходящих и входящих</small></>}</td></tr>)}</tbody></table></div><LocalGraph rows={listing.items} center={listing.name ?? domain} outgoing={tab === 'outgoing'}/></> : <p className="tableEmpty">На этой странице по выбранным условиям нет DNS имён.</p>}
-        {edge && <details open><summary>История наблюдений: {edge.source_entity}</summary><ul>{edge.items.map(e => <li key={e.release_id}>{day(e.period_end)} · {states[e.status]}</li>)}</ul></details>}
-      </>}</>}
-      {tab === 'history' && <label className="check"><input type="checkbox" checked={historyAuthority} disabled={busy} onChange={e => setHistoryAuthority(e.target.checked)}/> Рассчитать авторитет по последним шести срезам</label>}
-      {history && (history.length ? <History points={history}/> : <p className="tableEmpty">История пока недоступна: нет опубликованных срезов.</p>)}
-      {tab === 'gap' && <><form className="linkBar linkControls" onSubmit={compare}><label className="linkField">До четырёх конкурентов<input required maxLength={1024} value={competitors} onChange={e => { setCompetitors(e.target.value); setGap(undefined); }} placeholder="Домены через запятую"/></label><label className="linkField">Показать<select value={gapGroup} onChange={e => { setGapGroup(e.target.value); setGap(undefined); }}><option value="opportunity">Возможности</option><option value="shared">Общие доноры</option><option value="unique">Доноры одного конкурента</option><option value="all">Все доноры конкурентов</option></select></label><label className="check"><input type="checkbox" checked={gapHistory} onChange={e => { setGapHistory(e.target.checked); setGap(undefined); }}/> Добавить историю</label><button className="primary" disabled={busy}>Сравнить <ArrowRight size={16}/></button></form>
-        {gap && (!gap.snapshot ? <p className="tableEmpty">Нет опубликованного доменного графа.</p> : <><div className="tableScroll"><table><thead><tr><th>Сайт</th><th>Входящие вершины</th><th>Авторитет</th><th>Общие доноры</th><th>Пересечение</th></tr></thead><tbody>{gap.profiles.map(p => { const o = gap.overlap?.find(x => x.name === p.name); return <tr key={p.name}><td>{p.name}</td><td>{number(p.incoming)}</td><td>{number(p.authority?.score)}</td><td>{number(o?.shared)}</td><td>{o ? `${number(o.jaccard * 100, 3)}%` : '—'}</td></tr>; })}</tbody></table></div>
-        {gap.profile_histories && Object.keys(gap.profile_histories).length > 0 && <details><summary>Динамика входящих вершин</summary>{Object.entries(gap.profile_histories).map(([site, points]) => <p key={site}><strong>{site}</strong> · {points.map(p => `${day(p.snapshot.period_end)}: ${number(p.incoming)}`).join(' · ')}</p>)}</details>}
-        {gap.coverage_complete === false ? <p className="tableEmpty">Не все сайты наблюдались в срезе. Отсутствие в графе нельзя считать отсутствием доноров.</p> : <><div className="tableScroll"><table><thead><tr><th>Донор</th><th>Конкуренты</th><th>Общий</th><th>Opportunity Score</th></tr></thead><tbody>{gap.items.map(r => <tr key={r.name}><td>{r.name}</td><td>{r.competitors.join(', ')}</td><td>{r.shared ? 'Да' : 'Нет'}</td><td>{number(r.opportunity_score)}</td></tr>)}</tbody></table></div>{!gap.items.length && <p className="tableEmpty">По выбранному фильтру доноров нет.</p>}{gap.total > 50 && <div className="scopeActions"><button className="secondary" disabled={cursor === '0'} onClick={e => compare(e, Number(cursor) - 50)}>Назад</button><button className="secondary" disabled={Number(cursor) + 50 >= gap.total} onClick={e => compare(e, Number(cursor) + 50)}>Дальше</button></div>}</>}
-        </>)}</>}
-      {tab === 'verified' && <><p className="linkMeta">Сначала найдите донора в графе. Укажите известный адрес его страницы: индекс не восстанавливает URL и анкоры по рёбрам.</p>
-        {sources?.verification_enabled ? <form className="linkBar linkControls" onSubmit={enqueue}><label className="linkField">URL страницы донора<input type="url" required maxLength={2048} value={url} placeholder="https://…" onChange={e => setUrl(e.target.value)}/></label><button className="primary" disabled={verifying}>Поставить в очередь</button><button className="secondary" type="button" disabled={busy} onClick={() => setRefresh(x => x + 1)}>Обновить</button></form> : <p>Живая проверка отключена в настройках локального сервера.</p>}
-        {evidence && (!evidence.items.length ? <p className="tableEmpty">Наблюдений на уровне страниц ещё нет.</p> : <div className="tableScroll"><table><thead><tr><th>Страница донора</th><th>Результат</th><th>Цель и анкор</th><th>Источник, дата</th></tr></thead><tbody>{evidence.items.map(item => <tr key={item.id}><td className="linkUrl">{item.source_url}</td><td>{item.confirmed_removed ? 'Ранее была. При повторном обходе не найдена' : states[item.status]}{item.http_status ? ` · HTTP ${item.http_status}` : ''}</td><td className="linkUrl">{item.evidence.map((r, i) => <div key={i}>{r.target_url}<br/>{r.anchor_text ?? 'Анкор неизвестен'}{r.rel?.length ? ` · ${r.rel.join(', ')}` : ''}</div>)}</td><td>{item.source}<br/>{day(item.observed_at ?? item.checked_at)}</td></tr>)}</tbody></table></div>)}</>}
-      {(canPrev && (listing || evidence) || listing?.next_cursor || evidence?.next_cursor) && <div className="scopeActions"><button className="secondary" disabled={!canPrev} onClick={() => setCursors(cursors.slice(0,-1))}>Назад</button><button className="secondary" disabled={!(listing?.next_cursor || evidence?.next_cursor)} onClick={() => { if (listing?.snapshot) setRelease(listing.snapshot.release_id); setCursors([...cursors, (listing?.next_cursor || evidence?.next_cursor)!]); }}>Дальше</button></div>}
+    </section>}
+    {(tab === 'gap' || tab === 'opportunities') && <section className="panel linkPanel">
+      <h2>{tabs[tab]}</h2><p className="linkMeta">Сравнение использует только сохранённые отчёты «Ссылающиеся домены» того же проекта и объёма. Соберите их для {scope.target || project.domain} и конкурентов. Сводки помогают подтвердить охват.</p>
+      <form className="linkControls" onSubmit={e => { e.preventDefault(); void compare(); }}><label className="linkField">До 4 доменов через пробел<input value={competitors} onChange={e => setCompetitors(e.target.value)} required maxLength={1024}/></label><button className="primary" disabled={busy || rivals.length > 4}>Сравнить сохранённые выборки</button></form>
+      {tab === 'opportunities' && <p className="linkMeta">{caps?.ai} {caps?.unlinked_mentions}</p>}
+      {comparison && <><p role="status">{comparison.coverage_complete ? 'Объёмы сверены со сводками провайдера.' : 'Неполное покрытие: отсутствие донора в выборке не означает отсутствие ссылки.'}</p>
+        <div className="tableScroll"><table><caption>Наблюдаемые пересечения</caption><thead><tr><th scope="col">Профиль</th>{comparison.profiles.map(profile => <th scope="col" key={profile.target}>{profile.target}</th>)}</tr></thead><tbody>{comparison.matrix.map((row, i) => <tr key={row.target}><th scope="row">{row.target} · {comparison.profiles[i].loaded} / {comparison.profiles[i].total ?? '—'}</th>{row.counts.map((count, j) => <td key={j}>{count}</td>)}</tr>)}</tbody></table></div>
+        {comparison.items.length ? <div className="tableScroll"><table><thead><tr><th>Донор</th><th>У конкурентов</th><th>У сайта</th><th>Покрытие конкурентов, 0–100</th>{tab === 'opportunities' && <th>Стадия</th>}</tr></thead><tbody>{comparison.items.map(row => <tr key={row.domain}><td>{row.domain}</td><td>{row.competitors.join(', ')}</td><td>{row.shared === null ? 'Не подтверждено' : row.shared ? 'Наблюдался' : 'Нет в сверенной выборке'}</td><td>{row.score ?? '—'}<p className="linkMeta">{row.reasons.join('. ')}. {row.action}</p></td>{tab === 'opportunities' && <td><label className="linkField">Стадия {row.domain}<select value={row.stage} disabled={busy} onChange={e => { const stage = e.target.value; void action(async () => {
+          await request(path + '/opportunities', { target: scope.target, donor: row.domain, stage });
+          setComparison(old => old && { ...old, items: old.items.map(item => item.domain === row.domain ? { ...item, stage } : item) });
+        }); }}>{Object.entries(stages).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></label></td>}</tr>)}</tbody></table></div> : <p>Нет наблюдаемых кандидатов в сохранённых выборках.</p>}
+        <div className="linkControls"><button className="secondary" disabled={!gapOffset || busy} onClick={() => void compare(gapOffset - 50, submittedRivals)}>Назад</button><button className="secondary" disabled={gapOffset + 50 >= comparison.total || busy} onClick={() => void compare(gapOffset + 50, submittedRivals)}>Далее</button></div>
+      </>}
+    </section>}
+    {tab === 'opportunities' && <section className="panel linkPanel"><h2>Упоминания бренда без ссылки</h2>
+      <p className="linkMeta">Поиск по сохранённой реальной выдаче проекта с последующей проверкой статического HTML. Демо не используется.</p>
+      <form className="linkControls" onSubmit={e => { e.preventDefault(); void action(async () => { setMentions(await request<Mentions>(path + '/mentions', { brand })); reload(n => n + 1); }); }}>
+        <label className="linkField">Бренд<input value={brand} onChange={e => setBrand(e.target.value)} minLength={2} maxLength={80} required/></label>
+        <button className="primary" disabled={busy || !caps?.verification_enabled || ['queued', 'running'].includes(mentions?.status ?? '')}>Проверить сохранённую выдачу</button>
+      </form>
+      {!caps?.verification_enabled && <p>Для проверки страниц нужен локальный краулер.</p>}
+      {mentions && mentions.status !== 'not_fetched' && <p role="status">{words[mentions.status]}{mentions.result && ` · ${mentions.result.brand}`}</p>}
+      {mentions?.result && (!mentions.result.has_candidates ? <p>Нет сохранённых кандидатов из реальной выдачи по запросам с этим брендом.</p> : <Table rows={mentions.result.checked} columns={['domain', 'effective_url', 'status', 'excerpt', 'serp_observed_at']} action={row => row.status === 'unlinked_mention' && <label className="linkField">Стадия {String(row.domain)}<select disabled={busy} value={String(row.stage)} onChange={e => { const stage = e.target.value; void action(async () => {
+        await request(path + '/opportunities', { target: project.domain, donor: row.domain, stage }); reload(n => n + 1);
+      }); }}>{Object.entries(stages).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</select></label>}/>)}
+    </section>}
+    {tab === 'monitors' && <section className="panel linkPanel"><h2>Мониторинг и журнал проверок</h2><p className="linkMeta">Результат статического HTML отделён от индекса. Сетевой сбой не считается потерей ссылки.</p>
+      {!caps?.verification_enabled && <p>Краулер выключен. Сохранённые наблюдения доступны ниже.</p>}
+      <form className="linkControls" onSubmit={e => { e.preventDefault(); void action(async () => {
+        await request(path + '/monitors', { source_url: donor, target_url: destination, interval_hours: interval ? Number(interval) : null }); setBefore(undefined); reload(n => n + 1); setNotice('Проверка поставлена в очередь.');
+      }); }}><label className="linkField">Страница донора<input type="url" required value={donor} onChange={e => setDonor(e.target.value)} maxLength={2048}/></label>
+        <label className="linkField">Точная страница проекта<input type="url" required value={destination} onChange={e => setDestination(e.target.value)} maxLength={2048}/></label>
+        <label className="linkField">Период, часы<input type="number" min={1} max={720} placeholder="Пусто: один раз" value={interval} onChange={e => setIntervalHours(e.target.value)}/></label><button className="primary" disabled={busy || !caps?.verification_enabled}>Сохранить и проверить</button></form>
+      {monitors?.items.length ? <Table rows={monitors.items} columns={['source_url', 'target_url', 'source', 'status', 'http_status', 'observed_at', 'checked_at', 'interval_hours', 'events', 'evidence', 'crawl_details']} action={row => row.target_url ? <button className="secondary" onClick={() => { setDonor(String(row.source_url)); setDestination(String(row.target_url)); setIntervalHours(String(row.interval_hours ?? '')); }}>Настроить</button> : null}/> : <p>{monitors ? 'Проверок пока нет.' : 'Загрузка наблюдений…'}</p>}
+      <div className="linkControls">{before && <button className="secondary" onClick={() => setBefore(undefined)}>Последние</button>}{monitors?.next_cursor && <button className="secondary" onClick={() => setBefore(monitors.next_cursor)}>Ранее</button>}</div>
+    </section>}
+    {tab === 'internal' && <section className="panel linkPanel"><div className="panelHead"><h2>Внутренняя перелинковка</h2><button className="primary" disabled={busy || !caps?.verification_enabled || ['queued', 'running'].includes(internal?.status ?? '')} onClick={() => void action(async () => { setInternal(await request<Internal>(path + '/internal-audit', {})); reload(n => n + 1); })}>Запустить обход</button></div>
+      <p className="linkMeta">Обход точного хоста {project.domain} без платного API. Проверенные URL и кандидаты в сироты относятся только к наблюдаемому графу.</p>
+      {!caps?.verification_enabled && <p>Для запуска нужен включённый локальный краулер.</p>}
+      {internal && internal.status !== 'not_fetched' && <p role="status">{words[internal.status]}{internal.finished_at && ` · ${new Date(internal.finished_at).toLocaleString('ru-RU')}`}</p>}
+      {internal?.result && <><p>{internal.result.pages.length} HTML страниц · до {internal.result.max_pages} проверок хоста. {internal.result.coverage_complete ? 'Обход наблюдаемого контура завершён.' : 'Покрытие ограничено.'}</p>
+        <Table rows={internal.result.pages} columns={['url', 'depth', 'incoming', 'relative_weight']}/>
+        {Object.entries({ checked: 'HTTP статусы и перенаправления', outgoing_checks: 'Выборка исходящих URL', edges: 'Рёбра графа', suggestions: 'Куда добавить внутренние ссылки' }).map(([key, label]) => {
+          const rows = internal.result![key as 'checked' | 'outgoing_checks' | 'edges' | 'suggestions'];
+          return <details key={key}><summary>{label} · {rows.length}</summary>{rows.length > 0 ? <Table rows={rows.slice(0, 100)} columns={key === 'edges' ? ['source_url', 'target_url', 'anchor_text'] : key === 'suggestions' ? ['source_url', 'target_url', 'reason'] : ['url', 'status', 'state', 'redirect_chain', 'effective_url']}/> : <p>Нет наблюдений.</p>}</details>;
+        })}
+        <details><summary>Возможные страницы сироты · {internal.result.orphan_candidates.length}</summary>{value(internal.result.orphan_candidates)}</details>
+        <details><summary>Частые внутренние анкоры</summary>{value(internal.result.anchors.map(([anchor, count]) => `${anchor} · ${count}`))}</details>
+      </>}
     </section>}
   </div>;
 }
