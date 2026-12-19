@@ -19,7 +19,14 @@ def request(path, body=None):
 
 def main():
     assert request('/health') == {'status': 'ok'}
-    assert request('/integrations')['google_competitor_reason']
+    integrations = request('/integrations')
+    assert integrations['google_competitor_reason']
+    assert integrations['wordstat']['daily_request_cap'] >= 0
+    try:
+        request('/wordstat', {'phrase': 'теннис', 'report': 'phrases', 'token': str(uuid4())})
+        raise AssertionError('Unapproved Wordstat request was accepted')
+    except HTTPError as exc:
+        assert exc.code == 409
     assert request('/search-regions?q=213')[0] == {'id': '213', 'name': 'Москва'}
     domain = 'smoke.seo-assist.example'
     google = request('/projects', {'domain': domain, 'engine': 'google', 'keywords': ['егэ математика профиль']})

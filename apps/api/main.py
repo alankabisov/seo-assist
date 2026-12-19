@@ -19,6 +19,7 @@ from audit_sources_api import router as audit_sources_router
 from lighthouse_api import router as lighthouse_router
 from providers import DEPTH, LEGACY_DEPTH, SOURCE, limit, live_unavailable
 from search_regions import suggest_regions, with_region_name
+import wordstat
 
 ReportMode = Literal['demo', 'live', 'archive']
 SOURCES = {'demo': 'demo', 'live': SOURCE, 'archive': 'legacy_xmlriver'}
@@ -112,8 +113,21 @@ def health():
 @app.get('/api/v1/integrations')
 def integrations():
     reason = live_unavailable('yandex')
+    wordstat_reason = wordstat.unavailable()
     return {'yandex_search': reason is None, 'yandex_search_reason': reason, 'daily_request_cap': limit(),
-            'google_competitor_reason': live_unavailable('google')}
+            'google_competitor_reason': live_unavailable('google'),
+            'wordstat': {'available': wordstat_reason is None, 'reason': wordstat_reason, 'daily_request_cap': wordstat.daily_cap()}}
+
+
+@app.post('/api/v1/wordstat', tags=['wordstat'])
+def research_wordstat(data: wordstat.Research):
+    if reason := wordstat.unavailable():
+        fail(409, reason)
+    if not data.approved:
+        fail(409, 'Подтвердите один платный вызов Wordstat.')
+    with db() as con:
+        wordstat.reserve(con, data.token)
+    return wordstat.collect(data)
 
 
 @app.get('/api/v1/search-regions')

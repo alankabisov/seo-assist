@@ -23,6 +23,8 @@ services:
   api:
     build: ./apps/api
     environment:
+      YANDEX_WORDSTAT_API_KEY: ${YANDEX_WORDSTAT_API_KEY:-}
+      YANDEX_WORDSTAT_MAX_DAILY_REQUESTS: ${YANDEX_WORDSTAT_MAX_DAILY_REQUESTS:-0}
       <<: &backend
         DATABASE_URL: ${DATABASE_URL:-postgresql://kontur:kontur-local@postgres:5432/kontur}
         PAID_API_ENABLED: ${PAID_API_ENABLED:-false}

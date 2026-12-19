@@ -4,21 +4,22 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, ChartBar, ChartLineUp, Check, CircleHalf, Crosshair, DownloadSimple, FileText, FolderSimple, GlobeHemisphereEast, House, LinkSimple, List, MagnifyingGlass, Moon, Plugs, Plus, Scan, SlidersHorizontal, Sparkle, SquaresFour, Sun, Target, X } from '@phosphor-icons/react';
 import Overview, { engineName, type Project, type Report, type Section } from './overview';
 import Backlinks from './backlinks';
+import Wordstat, { type WordstatStatus } from './wordstat';
 
 const groups = [
   { label: 'Пространство', items: [{ id: 'overview', title: 'Обзор', Icon: House }, { id: 'projects', title: 'Проекты', Icon: FolderSimple }] },
-  { label: 'Аналитика', items: [{ id: 'competitors', title: 'Конкуренты', Icon: ChartBar }, { id: 'keywords', title: 'Ключевые слова', Icon: MagnifyingGlass }, { id: 'niches', title: 'Поиск ниш', Icon: Target }, { id: 'rankings', title: 'Позиции', Icon: Crosshair }, { id: 'links', title: 'Ссылки', Icon: LinkSimple }, { id: 'audit', title: 'Аудит сайта', Icon: Scan }, { id: 'ai', title: 'Видимость в ИИ', Icon: Sparkle }, { id: 'content', title: 'Контент', Icon: FileText }] },
+  { label: 'Аналитика', items: [{ id: 'competitors', title: 'Конкуренты', Icon: ChartBar }, { id: 'keywords', title: 'Ключевые слова', Icon: MagnifyingGlass }, { id: 'wordstat', title: 'Wordstat', Icon: ChartLineUp }, { id: 'niches', title: 'Поиск ниш', Icon: Target }, { id: 'rankings', title: 'Позиции', Icon: Crosshair }, { id: 'links', title: 'Ссылки', Icon: LinkSimple }, { id: 'audit', title: 'Аудит сайта', Icon: Scan }, { id: 'ai', title: 'Видимость в ИИ', Icon: Sparkle }, { id: 'content', title: 'Контент', Icon: FileText }] },
   { label: 'Управление', items: [{ id: 'reports', title: 'Отчёты', Icon: ChartLineUp }, { id: 'integrations', title: 'Интеграции', Icon: Plugs }, { id: 'settings', title: 'Настройки', Icon: SlidersHorizontal }] },
 ] as const;
 const pages = groups.flatMap(group => [...group.items]);
 const planned: Partial<Record<Section, { text: string; source: string; detail: string }>> = {
-  niches: { text: 'Проверяйте спрос, силу выдачи и коммерческий интент по наблюдаемым данным.', source: 'Wordstat и Yandex Search API', detail: 'Автоматический поиск ниш ещё не доступен. Пока можно изучать запросы и пересечения конкурентов.' },
+  niches: { text: 'Проверяйте спрос, силу выдачи и коммерческий интент по наблюдаемым данным.', source: 'Wordstat и Yandex Search API', detail: 'Автоматической оценки ниш пока нет. Изучайте спрос в Wordstat, а пересечения доменов смотрите в разделе конкурентов.' },
   ai: { text: 'Измеряйте упоминания и цитаты бренда в ответах ИИ на неизменной панели вопросов.', source: 'Прямые API моделей', detail: 'Наблюдения за ответами ChatGPT и Алисы ещё не собираются.' },
   content: { text: 'Собирайте доказательную базу для брифов и редакционных решений.', source: 'Контентное исследование', detail: 'Брифы и редакционная очередь пока не реализованы. Используйте Keyword Gap для ручного поиска тем.' },
 };
 const states: Record<string, string> = { ranked: 'В выдаче', outside_top_10: 'Вне топ 10', not_in_returned_depth: 'Не найден в полученной выдаче', no_results: 'API не нашёл результатов', no_snapshot: 'Нет среза', error: 'Не собрано' };
 const sources = { live: 'Yandex Search API', archive: 'Архив XMLRiver' };
-type Integration = { yandex_search: boolean; yandex_search_reason: string | null; daily_request_cap: number; google_competitor_reason: string };
+type Integration = { yandex_search: boolean; yandex_search_reason: string | null; daily_request_cap: number; google_competitor_reason: string; wordstat: WordstatStatus };
 type Job = { id: string; status: string; completed?: number; keywords: string[]; error?: string };
 type Region = { id: string; name: string };
 type PastJob = Pick<Job, 'id' | 'status'> & { created_at: string; requested_depth: number | null };
@@ -189,15 +190,20 @@ export default function Page() {
     setPending(true);
     try {
       const value = await api<Project>('/projects', { domain, keywords: parseKeywords(terms), device, region: regionId });
-      setProjects(list => [value, ...list.filter(item => item.id !== value.id)]); selectProject(value); createDialog.current?.close(); go('projects');
+      setProjects(list => [value, ...list.filter(item => item.id !== value.id)]); selectProject(value); createDialog.current?.close(); if (section !== 'wordstat') go('projects');
     } catch (e) { setFormError((e as Error).message); } finally { setPending(false); }
   }
   function selectProject(value: Project) { setProject(value); setError(''); setJob(undefined); setHistoryId(''); setMode(value.engine === 'yandex' ? 'live' : 'archive'); setPageNumber(0); setGap(''); }
+  async function saveKeywords(id: string, keywords: string[]) {
+    const value = await api<Project>(`/projects/${id}/keywords/import`, { keywords });
+    setProject(current => current?.id === value.id ? value : current);
+    setProjects(list => list.map(item => item.id === value.id ? value : item));
+  }
   async function importTerms(event: React.FormEvent) {
-    event.preventDefault(); setPending(true); setFormError('');
+    event.preventDefault(); if (!projectId) return;
+    setPending(true); setFormError('');
     try {
-      const value = await api<Project>(`/projects/${projectId}/keywords/import`, { keywords: parseKeywords(importValue) });
-      setProject(value); setProjects(list => list.map(item => item.id === value.id ? value : item)); importDialog.current?.close();
+      await saveKeywords(projectId, parseKeywords(importValue)); importDialog.current?.close();
     } catch (e) { setFormError((e as Error).message); } finally { setPending(false); }
   }
   async function startJob() {
@@ -234,14 +240,16 @@ export default function Page() {
       <header className="topbar"><div className="crumb"><button className="iconButton menuToggle" onClick={() => setMobileOpen(!mobileOpen)} aria-label="Меню" aria-expanded={mobileOpen}><List size={22}/></button><GlobeHemisphereEast className="crumbIcon" size={19}/><span className="crumbBase">Пространство</span><span className="slash">/</span><strong>{current.title}</strong></div><div className="topActions"><button aria-label="Поиск по разделам" className="quickSearch" onClick={() => { setSearch(''); searchDialog.current?.showModal(); }}><MagnifyingGlass size={18}/><span>Поиск</span><kbd>⌘ K</kbd></button>{(table || section === 'links' || section === 'audit') && <span className="demoBadge"><i/> {table ? sources[mode] : section === 'audit' ? 'HTTP и HTML' : 'Ссылочные данные'}</span>}<button className="primary newProject" aria-label="Новый проект" onClick={() => openProject()}><Plus size={18}/> <span>Новый проект</span></button></div></header>
       <main id="main" className="main" tabIndex={-1}>
         {section === 'overview' ? <Overview go={go} openProject={openProject}/> : <>
-          <div className="pageTitle"><span className="tile purple"><current.Icon size={21}/></span><div><h1>{current.title}</h1><p>{plannedItem?.text ?? (section === 'projects' ? 'Выберите домен и профиль поиска, чтобы настроить запросы и проверить позиции.' : section === 'competitors' ? 'Пересечение доменов по одному набору поисковых наблюдений.' : section === 'links' ? 'Изучайте ссылки, сравнивайте наблюдаемые профили и проверяйте страницы доноров.' : section === 'audit' ? 'Запустите обход и проверьте технические замечания, их доказательства и покрытие.' : section === 'integrations' ? 'Статус источников и ограничения локальной среды.' : section === 'settings' ? 'Настройки рабочего пространства и ограничения сбора.' : 'Наблюдения в рамках выбранного проекта и контекста поиска.')}</p></div></div>
+          <div className="pageTitle"><span className="tile purple"><current.Icon size={21}/></span><div><h1>{current.title}</h1><p>{plannedItem?.text ?? (section === 'projects' ? 'Выберите домен и профиль поиска, чтобы настроить запросы и проверить позиции.' : section === 'competitors' ? 'Пересечение доменов по одному набору поисковых наблюдений.' : section === 'links' ? 'Изучайте ссылки, сравнивайте наблюдаемые профили и проверяйте страницы доноров.' : section === 'audit' ? 'Запустите обход и проверьте технические замечания, их доказательства и покрытие.' : section === 'wordstat' ? 'Проверяйте спрос в Яндексе, находите похожие запросы и добавляйте нужные фразы в проект.' : section === 'integrations' ? 'Статус источников и ограничения локальной среды.' : section === 'settings' ? 'Настройки рабочего пространства и ограничения сбора.' : 'Наблюдения в рамках выбранного проекта и контекста поиска.')}</p></div></div>
           {error && !plannedItem && <div className="error" role="alert">{error}<button className="iconButton" aria-label="Скрыть сообщение" onClick={() => setError('')}><X size={17}/></button></div>}
           {(section === 'links' || section === 'audit') && (project ? <>
             <div className="panel projectScope"><ProjectPicker {...{ project, projects }} onSelect={selectProject} disabled={pending} domainOnly/></div>
             <Backlinks key={`${project.domain}:${section}`} project={project} request={api} initialTab={section === 'audit' ? 'internal' : 'overview'}/>
           </> : projectsLoading ? <div className="skeleton" role="status" aria-label="Загрузка проектов"/> : <section className="panel empty"><h2>Выберите сайт для анализа</h2><p>Сохраните проект, чтобы собирать и сравнивать ссылочные отчёты.</p><button className="primary" onClick={() => openProject()}>Создать проект</button></section>)}
-          {plannedItem ? <section className="panel empty"><span className="tile purple"><current.Icon size={23}/></span><h2>{plannedItem.source}</h2><p>{plannedItem.detail}</p><button className="secondary" onClick={() => go('integrations')}>Статус интеграций <ArrowRight size={17}/></button></section> : null}
-          {section === 'integrations' && <div className="integrationList">{[['Yandex Search API', integration ? integration.yandex_search ? 'Настроен' : 'Недоступен' : 'Статус неизвестен', integration?.yandex_search_reason ?? 'Официальная выдача API по выбранным фразам. Не является копией выдачи Яндекса в браузере.'], ['Позиции конкурентов Google', 'Недоступны', integration?.google_competitor_reason ?? 'GSC показывает только данные сайтов, доступных владельцу.'], ['Wordstat', 'Не реализован', 'История спроса и расширение семантики.'], ['SE Ranking Data API', 'Ссылки', 'Проверить настройки и бюджет можно в разделе ссылок.'], ['OpenAI / Yandex AI Studio', 'Не реализованы', 'Панель запросов и наблюдения на поверхности API.']].map(([title, status, text]) => <section className="panel integration" key={title}><div><h2>{title}</h2><p>{text}</p></div><span className="miniBadge">{status}</span></section>)}</div>}
+          {section === 'wordstat' && <Wordstat status={integration?.wordstat} request={api} project={project} importKeywords={saveKeywords} onIntegrations={() => go('integrations')} renderProjectPicker={saving => project ? <ProjectPicker {...{ project, projects }} onSelect={selectProject} disabled={pending || saving}/> : <button className="secondary" onClick={() => openProject()}>Создать проект для фраз</button>}/>}
+          {section === 'keywords' && <div className="panel projectScope"><button className="textButton" onClick={() => go('wordstat')}>Исследовать спрос в Wordstat <ArrowRight size={16}/></button></div>}
+          {plannedItem ? <section className="panel empty"><span className="tile purple"><current.Icon size={23}/></span><h2>{plannedItem.source}</h2><p>{plannedItem.detail}</p><button className="secondary" onClick={() => go(section === 'niches' ? 'wordstat' : 'integrations')}>{section === 'niches' ? 'Открыть Wordstat' : 'Статус интеграций'} <ArrowRight size={17}/></button></section> : null}
+          {section === 'integrations' && <div className="integrationList">{[['Yandex Search API', integration ? integration.yandex_search ? 'Настроен' : 'Недоступен' : 'Статус неизвестен', integration?.yandex_search_reason ?? 'Официальная выдача API по выбранным фразам. Не является копией выдачи Яндекса в браузере.'], ['Позиции конкурентов Google', 'Недоступны', integration?.google_competitor_reason ?? 'GSC показывает только данные сайтов, доступных владельцу.'], ['Wordstat', integration ? integration.wordstat.available ? 'Настроен' : 'Недоступен' : 'Статус неизвестен', integration?.wordstat.reason ?? 'Популярные и похожие фразы, динамика и география спроса.'], ['SE Ranking Data API', 'Ссылки', 'Проверить настройки и бюджет можно в разделе ссылок.'], ['OpenAI / Yandex AI Studio', 'Не реализованы', 'Панель запросов и наблюдения на поверхности API.']].map(([title, status, text]) => <section className="panel integration" key={title}><div><h2>{title}</h2><p>{text}</p>{title === 'Wordstat' && <button className="textButton" onClick={() => go('wordstat')}>Открыть Wordstat <ArrowRight size={16}/></button>}</div><span className="miniBadge">{status}</span></section>)}</div>}
           {section === 'settings' && <div className="integrationList"><section className="panel integration"><div><h2>Оформление</h2><p>Предпочтение сохраняется в этом браузере.</p></div><button className="secondary" onClick={toggleTheme}>{dark ? <Sun size={17}/> : <CircleHalf size={17}/>} {dark ? 'Светлая тема' : 'Тёмная тема'}</button></section><section className="panel integration"><div><h2>Лимит Yandex Search API</h2><p>Вызовов за скользящие 24 часа с консервативным резервированием.</p></div><span className="miniBadge">{integration?.daily_request_cap ?? 'Неизвестно'}</span></section></div>}
           {table && <>
             {!project ? projectsLoading ? <div className="skeleton" role="status" aria-label="Загрузка проектов"/> : <section className="panel empty"><span className="tile purple"><FolderSimple size={23}/></span><h2>Добавьте свой первый домен</h2><p>Настройте поисковый профиль и добавьте фразы, по которым хотите проверить позиции сайта.</p><button className="primary" onClick={() => openProject()}>Новый проект</button></section> : <>

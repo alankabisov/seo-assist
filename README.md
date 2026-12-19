@@ -61,6 +61,7 @@ The search for a better workflow became a product of its own. **SEO Assist is bu
 | **Rank tracking** | Track a domain against selected keywords, inspect SERP results, compare historical checks, and export CSV reports. |
 | **Competitor discovery** | Identify domains competing for the same tracked keywords and compare observed search visibility. |
 | **Keyword Gap** | Discover observed gaps between your domain and competitors across tracked queries. |
+| **Wordstat research** | Explore popular and similar queries, monthly demand, and regional interest in Yandex; add selected phrases to a search profile. |
 | **Search profiles** | Maintain separate keyword sets and ranking histories by search engine, region, and device. |
 | **Backlink analytics** | Collect and review project-scoped backlink reports through SE Ranking Data API, with separate live HTML verification. |
 | **Site audit** | Run 75 tested technical rules, inspect evidence, compare saved runs, and schedule recurring checks. |
@@ -142,6 +143,7 @@ SEO Assist separates observation from estimation, and demo data from live data.
 | Source | Use | Status |
 | --- | --- | --- |
 | Yandex Search API | Live SERP and rank checks | Official provider · opt-in |
+| Yandex Wordstat API | Keyword demand, related queries, trends, and regions | Official provider · opt-in |
 | SE Ranking Data API | Backlink reports | Opt-in, credit-based |
 | Demo fixtures | Explore the rank-tracking workflow | Available without API keys |
 | XMLRiver | Legacy ranking history | Archive only |
@@ -172,6 +174,12 @@ Each project can have independent search profiles. Adding the same profile again
 - The Yandex API integration has been tested against contract fixtures; paid live execution has not yet been validated.
 
 </details>
+
+### Wordstat keyword research
+
+Open **Wordstat** to look up a phrase, inspect its monthly trend or regional demand, and add selected popular or similar queries to a search profile. Each report is an explicit provider call; importing phrases is local and does not call Wordstat.
+
+See the [Wordstat guide](docs/WORDSTAT.md) for setup, limits, and metric definitions.
 
 ### Backlink analytics
 
@@ -207,6 +215,7 @@ Provider calls are opt-in. PostgreSQL stores project data, history, and the job 
 | `apps/web/app/` | Pages, charts, tables, forms, light and dark themes |
 | `apps/api/main.py` | FastAPI, migrations, projects, estimates, history, and export |
 | `apps/api/providers.py` and `worker.py` | Yandex Search API adapter and background jobs |
+| `apps/api/wordstat.py` | Wordstat request validation, budget reservations, and provider adapter |
 | `apps/api/analysis.py` | Keyword and competitor overlap calculations |
 | `apps/api/backlinks.py` and `backlink_*.py` | Backlink reports, provider adapters, credit-aware jobs, and URL observations |
 | `apps/api/site_audit.py` and `audit_enrichment.py` | Deterministic crawl rules and separate optional provider evidence |
@@ -238,6 +247,7 @@ make up smoke test-db
 | [Metrics](docs/METRICS.md) | How SEO metrics are defined and interpreted |
 | [Data sources](docs/DATA_SOURCES.md) | Provider boundaries and data provenance |
 | [Account setup](docs/SETUP_ACCOUNTS.md) | Configure optional live search access |
+| [Wordstat](docs/WORDSTAT.md) | Configure optional demand research and interpret its data |
 | [Backlink analytics](docs/BACKLINKS.md) | Provider setup, crawling, and migration |
 | [Site audit and Lighthouse](docs/audit/README.md) | Start audits, read evidence, connect providers, and run isolation tests |
 | [Roadmap](docs/ROADMAP.md) | Project direction and upcoming work |
@@ -248,7 +258,7 @@ make up smoke test-db
 
 SEO Assist is an evolving local-first product. Rank tracking, keyword and backlink reports, bounded technical audits, and optional lab performance measurements are available.
 
-Paid live execution remains unvalidated. The audit does not provide full browser-crawl or enterprise coverage. OAuth authorization and refresh flows, Wordstat, GEO (generative engine optimization), alerts, and SaaS authentication are not implemented yet.
+Paid live execution remains unvalidated. The audit does not provide full browser-crawl or enterprise coverage. Wordstat research does not score niches automatically. OAuth authorization and refresh flows, GEO (generative engine optimization), alerts, and SaaS authentication are not implemented yet.
 
 See the [roadmap](docs/ROADMAP.md) for the broader direction.
 
