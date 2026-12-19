@@ -8,6 +8,8 @@ from urllib.parse import urljoin
 from backlink_targets import page_url
 from backlink_verify import Anchors
 
+LANG_TAG = re.compile(r'[a-z]{2,8}(?:-[a-z0-9]{1,8})*|[ix](?:-[a-z0-9]{1,8})+', re.ASCII | re.I)
+HEADING = {'h1', 'h2', 'h3', 'h4', 'h5', 'h6'}
 EXCLUDED = {'template', 'noscript', 'svg', 'script', 'style'}
 TEXT_FIELDS = {'title', 'h1'}
 SAMPLE_LIMIT = 4
@@ -33,6 +35,44 @@ class AuditPage(Anchors):
         self.noindex = False
         self.lang = False
         self.capture = None
+        self.markup = Counter()
+        self.alternates = []
+        self.heading_level = None
+        self.main_text = []
+
+    def inspect_markup(self, tag, attrs):
+        value = lambda key: (attrs.get(key) or '').strip()
+        if tag == 'html' and not self.tags['html']:
+            self.markup['lang_invalid'] += bool(value('lang') and not LANG_TAG.fullmatch(value('lang')))
+        if tag == 'main':
+            self.markup['main'] += 1
+        if tag in HEADING:
+            level = int(tag[1])
+            self.markup['heading_skip'] += self.heading_level is not None and level > self.heading_level + 1
+            self.heading_level = level
+        if tag == 'meta':
+            if value('http-equiv').lower() == 'refresh':
+                self.markup['refresh'] += 1
+            if value('name').lower() == 'viewport':
+                self.markup['viewport_zoom_disabled'] += bool(re.search(r'(?:^|[,;])\s*user-scalable\s*=\s*(?:no|0)\s*(?:[,;]|$)', value('content'), re.I))
+            prop = value('property').lower()
+            if prop.startswith('og:'):
+                self.markup['og'] += 1
+                if prop in {'og:title', 'og:type', 'og:image', 'og:url'}:
+                    self.markup[prop] += bool(value('content'))
+        if tag == 'a' and 'href' in attrs:
+            self.markup['anchor_href'] += 1
+            self.markup['anchor_empty'] += not value('href')
+            self.markup['anchor_script'] += value('href').lower().startswith('javascript:')
+        if tag == 'img':
+            self.markup['img_no_source'] += not (value('src') or value('srcset'))
+            self.markup['img_no_dimensions'] += not ('width' in attrs and 'height' in attrs)
+        if tag == 'link' and 'alternate' in value('rel').lower().split() and 'hreflang' in attrs:
+            self.markup['hreflang'] += 1
+            language = value('hreflang').lower()
+            self.markup['hreflang_malformed'] += not (language == 'x-default' or LANG_TAG.fullmatch(language))
+            if len(self.alternates) < 96:
+                self.alternates.append((language, value('href')))
 
     def record(self, field, text):
         value = ' '.join(text.split())
@@ -58,6 +98,7 @@ class AuditPage(Anchors):
     def handle_starttag(self, tag, items):
         if not EXCLUDED.intersection(self.stack):
             values = dict(items)
+            self.inspect_markup(tag, values)
             if tag == 'html' and not self.tags['html']:
                 self.lang = bool((values.get('lang') or '').strip())
                 self.tags['html'] += 1
@@ -87,6 +128,8 @@ class AuditPage(Anchors):
         super().handle_data(text)
         if self.capture and (self.capture[0] == 'script' or not EXCLUDED.intersection(self.stack)):
             self.capture[1].append(text)
+        if 'main' in self.stack and not (EXCLUDED | {'nav', 'aside', 'header', 'footer'}).intersection(self.stack) and text.strip():
+            self.main_text.append(text)
 
     def handle_endtag(self, tag):
         super().handle_endtag(tag)
@@ -95,16 +138,24 @@ class AuditPage(Anchors):
 
     def facts(self):
         self.finish()
-        canonicals = []
-        for href in self.canonical_links:
-            try:
-                canonicals.append(page_url(urljoin(self.base or self.url, href))[0] if href else None)
-            except ValueError:
-                canonicals.append(None)
+        canonicals = [resolve_href(self.base or self.url, href) for href in self.canonical_links]
+        keys = {field: self.keys[field] for field in (*sorted(TEXT_FIELDS), 'description')
+                if self.tags[field] == 1 and self.keys.get(field)}
+        if self.markup.get('main') == 1:
+            main = ' '.join(' '.join(self.main_text).split())
+            if len(main) >= 150:
+                keys['main'] = text_key(main)
         return {'counts': dict(self.tags), 'empty': dict(self.empty), 'length': self.lengths,
                 'canonical': canonicals, 'locale_declared': self.lang, 'noindex': self.noindex,
-                'duplicate_keys': {field: self.keys[field] for field in (*sorted(TEXT_FIELDS), 'description')
-                                   if self.tags[field] == 1 and self.keys.get(field)}}
+                'markup': dict(self.markup), 'alternates': [[lang, resolve_href(self.base or self.url, href)] for lang, href in self.alternates],
+                'duplicate_keys': keys}
+
+
+def resolve_href(base, href):
+    try:
+        return page_url(urljoin(base, href))[0] if href else None
+    except ValueError:
+        return None
 
 
 def header_noindex(value):

@@ -11,6 +11,7 @@ type Snapshot = { number: number; download: boolean; summary: { lighthouse_versi
 type Report = Job & { observations: Snapshot[]; median: { metrics: Record<string, number>; metric_sample_counts: Record<string, number>; reason?: string }; comparison?: { baseline_id: number; delta: Record<string, number>; possible_regressions: string[] } };
 const statuses: Record<string, string> = { queued: 'В очереди', running: 'Измеряется', done: 'Готово', failed: 'Нет измерения', partial: 'Частичные данные' };
 const metrics: Record<string, string> = { fcp_ms: 'FCP, мс', lcp_ms: 'LCP, мс', cls: 'CLS', tbt_ms: 'TBT, мс', speed_index_ms: 'Speed Index, мс' };
+const renderedFields: Record<string, string> = { url: 'Адрес после JS', title: 'Заголовок страницы', description: 'Метаописание', canonical: 'Canonical', robots: 'Meta robots', meta_noindex: 'Meta noindex', title_count: 'Элементов title', description_count: 'Метаописаний', canonical_count: 'Элементов canonical', h1_count: 'Заголовков H1', href_count: 'Ссылок с href', jsonld_count: 'Блоков JSON-LD' };
 const format = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
 const devices: Record<string, string> = { mobile: 'Мобильный', desktop: 'Настольный' };
 
@@ -80,7 +81,7 @@ export default function AuditLab({ path, request, crawlId }: { path: string; req
         {download && <p><a href={`/api/v1${path}/${report.id}/report/${number}`}>Полный JSON Lighthouse</a></p>}
         <ul>{Object.entries(summary.scores).map(([category, score]) => <li key={category}>{category}: {format.format(score * 100)} / 100</li>)}</ul>
         {summary.rendered && <details><summary>Наблюдение после JS</summary><p>{summary.rendered.raw_comparable ? 'Изменения относительно сохранённого HTTP обхода:' : 'Сопоставимого исходного HTML в обходе нет.'}</p>
-          <dl>{Object.entries(summary.rendered.observed).map(([key, value]) => <div key={key}><dt>{key}{summary.rendered?.changed[key] && ' · изменилось'}</dt><dd className="linkMeta">{value ?? '—'}</dd></div>)}</dl></details>}
+          <dl>{Object.entries(summary.rendered.observed).map(([key, value]) => <div key={key}><dt>{renderedFields[key] ?? key}{summary.rendered?.changed[key] && ' · изменилось'}</dt><dd className="linkMeta">{value == null ? '—' : key === 'meta_noindex' ? (value ? 'Есть' : 'Нет') : value}</dd></div>)}</dl></details>}
         {!!summary.opportunities.length && <details><summary>Проверить оптимизации</summary><ul>{summary.opportunities.map(item => <li key={item.id}><strong>{item.title}</strong><p>{item.description}</p></li>)}</ul></details>}
         {!!summary.resources.length && <details><summary>Крупные ресурсы в лабораторном отчёте</summary><ul>{summary.resources.map((item, i) => <li key={i} className="linkMeta">{item.url} · {format.format(item.transfer_bytes)} Б</li>)}</ul></details>}
       </details>)}

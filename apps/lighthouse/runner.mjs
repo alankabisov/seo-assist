@@ -92,10 +92,18 @@ export async function measure({url, token, device}, fetch = gateway) {
     });
     const lhr = result.lhr;
     const rendered = lhr.runtimeError ? null : await page.evaluate(() => {
-      const content = name => document.querySelector(`meta[name="${name}"]`)?.getAttribute('content')?.slice(0, 500) ?? null;
-      return {url: location.href.slice(0, 2048), title: document.title.slice(0, 500), description: content('description'),
-        robots: content('robots'), canonical: document.querySelector('link[rel~="canonical"]')?.href.slice(0, 2048) ?? null,
-        h1_count: document.getElementsByTagName('h1').length, href_count: document.querySelectorAll('a[href]').length};
+      const elements = query => Array.from(document.querySelectorAll(query)).filter(node => !node.closest('template,noscript,svg'));
+      const metas = name => elements('meta[name]').filter(node => node.name.trim().toLowerCase() === name);
+      const description = metas('description');
+      const robots = metas('robots');
+      const canonical = elements('link[rel~="canonical" i]');
+      const content = node => node?.getAttribute('content')?.slice(0, 500) ?? null;
+      return {url: location.href.slice(0, 2048), title: document.title.slice(0, 500), title_count: elements('title').length,
+        description: content(description[0]), description_count: description.length, robots: content(robots[0]),
+        meta_noindex: Number(robots.some(node => node.content.toLowerCase().split(/[,\s]+/).some(token => token === 'noindex' || token === 'none'))),
+        canonical: canonical[0]?.getAttribute('href')?.trim() ? canonical[0].href.slice(0, 2048) : null, canonical_count: canonical.length,
+        h1_count: elements('h1').length, href_count: elements('a[href]').length,
+        jsonld_count: elements('script[type]').filter(node => node.type.trim().toLowerCase() === 'application/ld+json').length};
     }).catch(() => null);
     return {browser_version: browserVersion, network_mode: 'same_host_get_gateway', gateway_attempted: attempted,
       gateway_blocked: blocked, lhr, rendered};

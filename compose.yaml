@@ -53,6 +53,7 @@ services:
       YANDEX_WEBMASTER_ACCESS_TOKEN: ${YANDEX_WEBMASTER_ACCESS_TOKEN:-}
       YANDEX_WEBMASTER_USER_ID: ${YANDEX_WEBMASTER_USER_ID:-}
       YANDEX_WEBMASTER_HOST_ID: ${YANDEX_WEBMASTER_HOST_ID:-}
+      AHREFS_API_KEY: ${AHREFS_API_KEY:-}
     depends_on:
       postgres: {condition: service_healthy}
     healthcheck:

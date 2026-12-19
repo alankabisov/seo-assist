@@ -18,6 +18,9 @@ DIRECTIVES = GOOGLE + 'crawling-indexing/robots-meta-tag'
 TITLES = GOOGLE + 'appearance/title-link'
 SNIPPETS = GOOGLE + 'appearance/snippet'
 LINKS = GOOGLE + 'crawling-indexing/links-crawlable'
+HREFLANG = GOOGLE + 'specialty/international/localized-versions'
+OPEN_GRAPH = 'https://ogp.me/'
+IMAGE = HTML + 'embedded-content.html#the-img-element'
 
 
 @dataclass(frozen=True)
@@ -229,6 +232,129 @@ def sitemap_state(_, row):
     return unknown(row['state'])
 
 
+def markup_test(field, predicate=bool, *, require=None):
+    @html
+    def check(_, __, facts):
+        if 'markup' not in facts:
+            return unknown('markup_not_observed')
+        counts = facts['markup']
+        if require and not counts.get(require, facts['counts'].get(require, 0)):
+            return na('element_absent')
+        count = counts.get(field, 0)
+        return result(predicate(count), signal=field, count=count)
+    return check
+
+
+def sitemap_detail(field, predicate=bool):
+    def check(_, row):
+        if field not in row:
+            return unknown('sitemap_detail_not_observed')
+        value = row[field]
+        issue = predicate(value)
+        if not issue and row['state'] != 'parsed' and field != 'namespace_valid':
+            return unknown('sitemap_entries_not_fully_read')
+        return result(issue, **{field: value})
+    return check
+
+
+def response_test(field, predicate):
+    def check(_, page):
+        if page['status'] != 200 or page['state'] not in {'fetched', 'links_capped', 'unparsed'}:
+            return unknown('successful_response_not_observed')
+        if field not in page:
+            return unknown('response_detail_not_observed')
+        return result(predicate(page[field]), **{field: page[field]})
+    return check
+
+
+@html
+def href_missing_or_invalid(_, __, facts):
+    if 'alternates' not in facts:
+        return unknown('alternates_not_observed')
+    alternates = facts['alternates']
+    declared = facts['markup'].get('hreflang', 0)
+    if not declared:
+        return na('no_hreflang')
+    invalid = sum(url is None for _, url in alternates)
+    if not invalid and len(alternates) < declared:
+        return unknown('alternates_capped')
+    return result(bool(invalid), declarations=declared, checked=len(alternates), invalid=invalid)
+
+
+@html
+def canonical_missing(_, page, facts):
+    if page['redirect_chain'] or observed_noindex(page)[0] == 'issue':
+        return na('redirect_or_observed_noindex')
+    return result(not facts['counts'].get('canonical'), declarations=facts['counts'].get('canonical', 0))
+
+
+def preferred_alternates(check):
+    @html
+    def run(context, page, facts):
+        if 'alternates' not in facts:
+            return unknown('alternates_not_observed')
+        declared = facts['markup'].get('hreflang', 0)
+        if not declared:
+            return na('no_hreflang')
+        if len(facts['alternates']) < declared or any(not url for _, url in facts['alternates']):
+            return unknown('alternates_incomplete')
+        return check(context, page, facts['alternates'])
+    return run
+
+
+@preferred_alternates
+def alternate_locale_conflict(_, __, alternates):
+    by_language = defaultdict(set)
+    for language, target in alternates:
+        if language:
+            by_language[language].add(target)
+    conflicts = sorted(lang for lang, targets in by_language.items() if len(targets) > 1)
+    return result(bool(conflicts), locales=conflicts)
+
+
+@preferred_alternates
+def alternate_self(_, page, alternates):
+    return result(not any(url == page['url'] for _, url in alternates), declared=len(alternates))
+
+
+@preferred_alternates
+def alternate_return(context, page, alternates):
+    local = {u for _, u in alternates if u != page['url'] and urlsplit(u).hostname == context['host']}
+    if not local:
+        return na('no_local_alternate_target')
+    missing, incomplete = [], 0
+    for url in sorted(local):
+        row = context['checked'].get(url) or {}
+        facts = row.get('html') or {}
+        peers = facts.get('alternates')
+        if row.get('redirect_chain') or peers is None or len(peers) < facts.get('markup', {}).get('hreflang', 0):
+            incomplete += 1
+        elif not any(peer == page['url'] for _, peer in peers):
+            if any(peer is None for _, peer in peers):
+                incomplete += 1
+            else:
+                missing.append(url)
+    if not missing and incomplete:
+        return unknown('alternate_target_not_fully_observed')
+    return result(bool(missing), checked=len(local) - incomplete, unobserved=incomplete, targets_missing_return=missing)
+
+
+@html
+def click_depth(context, page, _):
+    depth = (context['graph'].get(page['url']) or {}).get('depth')
+    if depth is None or not context['complete']:
+        return unknown('shortest_path_not_confirmed')
+    return result(depth >= 5, shortest_click_depth=depth, advisory_threshold=5)
+
+
+@html
+def dead_end(context, page, _):
+    if page['state'] != 'fetched' or page['redirect_chain']:
+        return unknown('source_links_not_fully_observed')
+    count = len(context['outbound'].get(page['url'], ()))
+    return result(not count, internal_targets=count)
+
+
 def tag_count(field, where='counts'):
     return lambda facts: facts[where].get(field, 0)
 
@@ -294,6 +420,47 @@ RULES = (
     Rule('SCHEMA.JSONLD_INVALID_SYNTAX', 'PAGE', 'hard', 'medium', 'Синтаксическая ошибка JSON-LD', 'Исправьте синтаксис блоков application/ld+json и проверьте их валидатором. Этот результат не проверяет право на расширенный сниппет.', GOOGLE + 'appearance/structured-data/intro-structured-data',
          html(lambda _, __, f: result(bool(tag_count('invalid_jsonld')(f)), invalid=tag_count('invalid_jsonld')(f), blocks=tag_count('jsonld')(f))
               if tag_count('jsonld')(f) else na('no_jsonld'))),
+    Rule('HTTP.FINAL_CLEARTEXT', 'PAGE', 'advisory', 'medium', 'Ответ получен по HTTP без TLS', 'Проверьте эквивалентный HTTPS URL и настройте прямой переход на него.', HTTP,
+         response_test('effective_url', lambda url: urlsplit(url).scheme == 'http')),
+    Rule('HTTP.EMPTY_BODY', 'PAGE', 'heuristic', 'medium', 'Пустое тело ответа 200', 'Если URL должен показывать документ, проверьте шаблон и серверный ответ. Для намеренно пустого ответа уточните статус.', HTTP,
+         response_test('body_bytes', lambda n: n == 0)),
+    Rule('HTTP.CONTENT_TYPE_MISSING', 'PAGE', 'advisory', 'info', 'Не указан тип ответа', 'Отправляйте Content-Type, соответствующий фактическому документу.', HTTP,
+         response_test('content_type', lambda value: not value)),
+    Rule('CANONICAL.HTML_MISSING', 'PAGE', 'advisory', 'info', 'Нет HTML canonical', 'При наличии дубликатов проверьте, задан ли предпочтительный URL в HTML или HTTP-заголовке. Для уникального URL тег необязателен.', CANONICAL, canonical_missing),
+    Rule('CANONICAL.HTTPS_TO_HTTP', 'PAGE', 'heuristic', 'medium', 'Canonical с HTTPS указывает на HTTP', 'Используйте HTTPS-эквивалент, если он предпочтительный и доступен.', CANONICAL,
+         html(lambda _, p, f: result(urlsplit(f['canonical'][0]).scheme == 'http', target=f['canonical'][0])
+              if len(f['canonical']) == f['counts'].get('canonical') == 1 and f['canonical'][0] and urlsplit(p['effective_url']).scheme == 'https'
+              else na('no_single_canonical_on_https'))),
+    Rule('SITEMAP.XML_NAMESPACE', 'SITEMAP', 'hard', 'medium', 'Неверное пространство имён sitemap', 'Используйте namespace http://www.sitemaps.org/schemas/sitemap/0.9 для корневого элемента.', SITEMAP,
+         sitemap_detail('namespace_valid', lambda valid: not valid)),
+    Rule('SITEMAP.EMPTY', 'SITEMAP', 'advisory', 'info', 'Нет записей в карте сайта', 'Если карта должна перечислять URL или дочерние карты, проверьте её генератор.', SITEMAP,
+         sitemap_detail('entries', lambda count: not count)),
+    Rule('SITEMAP.DUPLICATE_LOC', 'SITEMAP', 'advisory', 'info', 'Повторяющийся loc в одной карте', 'Оставьте одну запись для каждого URL внутри файла.', SITEMAP, sitemap_detail('duplicate_loc')),
+    Rule('SITEMAP.MULTIPLE_LOC_PER_ENTRY', 'SITEMAP', 'hard', 'medium', 'Несколько loc внутри одной записи', 'Объявляйте ровно один loc внутри каждой записи url или sitemap.', SITEMAP, sitemap_detail('multiple_loc')),
+    Rule('SITEMAP.INVALID_LASTMOD', 'SITEMAP', 'hard', 'low', 'Неверный формат lastmod', 'Передайте корректную дату YYYY-MM-DD или дату со временем и часовым поясом; если дата неизвестна, не указывайте lastmod.', SITEMAP, sitemap_detail('invalid_lastmod')),
+    Rule('LINK.EMPTY_HREF', 'PAGE', 'advisory', 'info', 'Пустой href у ссылки', 'Укажите адрес назначения или используйте кнопку для действия без навигации.', LINKS, markup_test('anchor_empty')),
+    Rule('LINK.SCRIPT_HREF', 'PAGE', 'advisory', 'info', 'Переход задан через javascript: в href', 'Для доступных краулеру страниц используйте обычный href. Для действия без навигации используйте кнопку.', LINKS, markup_test('anchor_script')),
+    Rule('ONPAGE.LANG_MALFORMED', 'PAGE', 'advisory', 'info', 'Подозрительный формат lang', 'Проверьте языковой тег BCP 47, например ru или en-GB. Проверяется форма, а не язык текста.', HTML + 'dom.html#the-lang-and-xml:lang-attributes', markup_test('lang_invalid')),
+    Rule('ONPAGE.HEADING_LEVEL_SKIP', 'PAGE', 'advisory', 'info', 'Пропуск уровня при переходе к подзаголовку', 'Проверьте логическую вложенность заголовков. Пропуск при возврате к родителю не считается ошибкой.', 'https://www.w3.org/WAI/tutorials/page-structure/headings/', markup_test('heading_skip')),
+    Rule('ONPAGE.META_REFRESH', 'PAGE', 'advisory', 'info', 'Используется meta refresh', 'Проверьте, нужен ли автоматический переход или обновление. Для постоянного переезда предпочтителен серверный редирект.', GOOGLE + 'crawling-indexing/301-redirects', markup_test('refresh')),
+    Rule('MOBILE.VIEWPORT_ZOOM_DISABLED', 'PAGE', 'advisory', 'info', 'Viewport запрещает масштабирование', 'Не запрещайте пользователям масштабировать страницу; проверьте на мобильном.', 'https://www.w3.org/WAI/standards-guidelines/act/rules/b4f0c3/', markup_test('viewport_zoom_disabled')),
+    Rule('MEDIA.IMAGE_NO_SOURCE', 'PAGE', 'advisory', 'info', 'У изображения нет src и srcset в исходном HTML', 'Проверьте, доступна ли картинка через img или picture. Если её добавляет JavaScript, проверьте отрисованную страницу.', IMAGE, markup_test('img_no_source', require='images')),
+    Rule('MEDIA.IMAGE_DIMENSIONS_MISSING', 'PAGE', 'advisory', 'info', 'У изображения не заданы оба HTML-размера', 'Проверьте, зарезервировано ли место под изображение через размеры или CSS. Отсутствие атрибутов само по себе не доказывает CLS.', 'https://web.dev/articles/optimize-cls', markup_test('img_no_dimensions', require='images')),
+    Rule('INTL.HREFLANG_MALFORMED', 'PAGE', 'hard', 'medium', 'Некорректная форма hreflang', 'Используйте языковой код и при необходимости регион либо x-default. Проверка формы не заменяет проверку поддерживаемых кодов.', HREFLANG, markup_test('hreflang_malformed', require='hreflang')),
+    Rule('INTL.HREFLANG_INVALID_TARGET', 'PAGE', 'hard', 'medium', 'У hreflang нет поддерживаемого URL', 'Укажите абсолютный HTTP(S) URL альтернативной страницы в href.', HREFLANG, href_missing_or_invalid),
+    *(Rule(f'SOCIAL.{field.upper().replace(":", "_")}_MISSING', 'PAGE', 'advisory', 'info', f'В разметке Open Graph нет {field}',
+           f'Добавьте непустое свойство {field}, если нужна корректная карточка для публикации.', OPEN_GRAPH,
+           markup_test(field, lambda count: not count, require='og'))
+      for field in ('og:title', 'og:type', 'og:image', 'og:url')),
+    Rule('INTL.HREFLANG_LOCALE_CONFLICT', 'PAGE', 'hard', 'medium', 'Один hreflang ведёт на разные URL', 'Оставьте один URL на язык и регион в наборе альтернатив.', HREFLANG, alternate_locale_conflict),
+    Rule('INTL.HREFLANG_MISSING_SELF', 'PAGE', 'advisory', 'info', 'В hreflang нет ссылки на текущую страницу', 'Добавьте текущий URL в набор альтернатив с подходящим языковым кодом.', HREFLANG, alternate_self),
+    Rule('INTL.HREFLANG_MISSING_RETURN', 'PAGE', 'hard', 'medium', 'У альтернативы нет обратного hreflang в HTML', 'Добавьте обратную декларацию. Если ссылки заданы в sitemap или HTTP, проверьте согласованность источников.', HREFLANG, alternate_return),
+    Rule('LINK.TARGET_SERVER_ERROR', 'LINK', 'hard', 'high', 'Внутренняя ссылка ведёт на ответ 5xx', 'Восстановите целевую страницу или замените ссылку; повторите обход для подтверждения.', HTTP,
+         target_test(lambda p: result(500 <= p['status'] < 600, status=p['status']) if p['status'] is not None else unknown('target_http_status_unavailable'))),
+    Rule('LINK.TARGET_NOINDEX', 'LINK', 'advisory', 'info', 'Ссылка ведёт на страницу с noindex', 'Сверьте назначение ссылки и страницы. Рабочая навигация на намеренно закрытые от поиска URL допустима.', DIRECTIVES, noindex_on_sitemap),
+    Rule('LINK.DEEP_CLICK_PATH', 'PAGE', 'heuristic', 'info', 'До страницы не менее пяти переходов', 'Если страница важна, добавьте уместную ссылку с более доступной страницы. Порог — эвристика.', LINKS, click_depth),
+    Rule('LINK.NO_INTERNAL_OUTBOUND', 'PAGE', 'advisory', 'info', 'В исходном HTML нет ссылок на другие страницы сайта', 'Проверьте доступность навигации и полезных следующих шагов; учтите ссылки, добавляемые скриптами.', LINKS, dead_end),
+    Rule('CONTENT.EXACT_MAIN_DUPLICATE', 'PAGE', 'heuristic', 'medium', 'Совпадает основной текст двух или более страниц', 'Проверьте назначение совпадающих страниц. Объединяйте только действительно эквивалентные URL.', CANONICAL, duplicate('main')),
 )
 
 
@@ -317,7 +484,12 @@ def _evaluate_rules(observation, rules):
               'EXTERNAL_URL': ((row['url'], row) for row in observation['outgoing_checks']),
               'LINK': (((src, dst), {'source_url': src, 'target_url': dst}) for src, dst in links)}
     scopes = {scope: list(rows) for scope, rows in scopes.items()}
-    context = {'host': observation['scope'], 'checked': checked, 'complete': observation['coverage_complete'], 'duplicates': duplicates}
+    outbound = defaultdict(set)
+    for source, target in links:
+        if source != target:
+            outbound[source].add(target)
+    context = {'host': observation['scope'], 'checked': checked, 'complete': observation['coverage_complete'], 'duplicates': duplicates,
+               'graph': {p['url']: p for p in observation.get('pages', ())}, 'outbound': outbound}
     eligible = {p['url']: p for p in pages if p.get('html') is not None and not p['redirect_chain']
                 and (not p['html']['canonical'] or len(p['html']['canonical']) == p['html']['counts']['canonical'] == 1 and p['html']['canonical'][0])}
     arcs = {url: target for url, p in eligible.items() if (target := canonical_target(context, p, p['html']))

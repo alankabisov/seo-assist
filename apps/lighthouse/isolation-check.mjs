@@ -13,7 +13,10 @@ const fixture = async ({url}) => {
   if (url === `${root}start`) return respond('text/plain', '', 302, {location: root});
   if (url === root) return respond('text/html; charset=utf-8',
     '<!doctype html><html lang="en"><head><title>Raw fixture</title><meta name="viewport" content="width=device-width"></head><body><h1>Fixture</h1><script src="/render.js"></script><img alt="blocked fixture" src="https://other.example/image.png"></body></html>');
-  if (url === `${root}render.js`) return respond('text/javascript', `document.title = 'Rendered fixture';`);
+  if (url === `${root}render.js`) return respond('text/javascript', `
+    document.title = 'Rendered fixture';
+    document.head.insertAdjacentHTML('beforeend', '<meta name="robots" content="noindex"><script type="application/ld+json">{}</script>');
+    document.body.insertAdjacentHTML('beforeend', '<a href="/next">Next</a>');`);
   return null;
 };
 for (const device of ['mobile', 'desktop']) {
@@ -24,6 +27,9 @@ for (const device of ['mobile', 'desktop']) {
   assert.deepEqual(Object.keys(result.lhr.categories).sort(), ['accessibility', 'best-practices', 'performance', 'seo']);
   assert.equal(result.rendered.title, 'Rendered fixture');
   assert.equal(result.rendered.url, root);
+  assert.equal(result.rendered.meta_noindex, 1);
+  assert.equal(result.rendered.jsonld_count, 1);
+  assert.equal(result.rendered.href_count, 1);
   assert(calls.includes(`${root}render.js`));
   assert(calls.includes('https://other.example/image.png'));
   assert(result.gateway_blocked > 0);

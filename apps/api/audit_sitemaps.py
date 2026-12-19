@@ -1,7 +1,9 @@
 """Bounded sitemap discovery over the existing robots-aware fetcher."""
 import gzip
+import re
 from collections import deque
 from collections.abc import Iterable
+from datetime import datetime
 from io import BytesIO
 from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
@@ -11,6 +13,18 @@ from backlink_targets import page_url
 
 MAX_MAPS = 8
 XML_BYTES = 1 << 20
+XML_NS = 'http://www.sitemaps.org/schemas/sitemap/0.9'
+LASTMOD = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2}))?')
+
+
+def valid_lastmod(text):
+    if not LASTMOD.fullmatch(text):
+        return False
+    try:
+        datetime.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
 
 
 def inspect(doc, host, cap):
@@ -37,10 +51,15 @@ def inspect(doc, host, cap):
     if not child:
         return {'kind': None, 'state': 'unsupported_root', 'urls': set(), 'invalid_loc': 0}
     urls, invalid, outside, capped = set(), 0, 0, False
+    multiple_loc = invalid_lastmod = duplicate_loc = entries = 0
     for element in root:
         if element.tag.rsplit('}', 1)[-1] != child:
             continue
-        loc = next((e.text for e in element if e.tag.rsplit('}', 1)[-1] == 'loc'), None)
+        entries += 1
+        locations = [e.text for e in element if e.tag.rsplit('}', 1)[-1] == 'loc']
+        multiple_loc += len(locations) > 1
+        invalid_lastmod += any(not valid_lastmod((e.text or '').strip()) for e in element if e.tag.rsplit('}', 1)[-1] == 'lastmod')
+        loc = locations[0] if locations else None
         try:
             url, resolved_host = page_url(loc.strip() if loc else None)
         except ValueError:
@@ -48,13 +67,16 @@ def inspect(doc, host, cap):
             continue
         if resolved_host != host:
             outside += 1
-        elif url not in urls:
+        elif url in urls:
+            duplicate_loc += 1
+        else:
             if len(urls) == cap:
                 capped = True
                 break
             urls.add(url)
     return {'kind': name, 'state': 'url_budget_exceeded' if capped else 'parsed', 'urls': urls,
-            'invalid_loc': invalid, 'outside_scope': outside}
+            'invalid_loc': invalid, 'outside_scope': outside, 'entries': entries, 'namespace_valid': root.tag == f'{{{XML_NS}}}{name}',
+            'multiple_loc': multiple_loc, 'invalid_lastmod': invalid_lastmod, 'duplicate_loc': duplicate_loc}
 
 
 def discover(host, declared: Iterable[str], fetch, max_urls):

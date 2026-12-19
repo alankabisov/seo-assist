@@ -98,7 +98,7 @@ function Table({ columns, rows, action, metrics }: { columns: string[]; rows: Ro
   </tbody></table></div>;
 }
 
-const auditCategories: Record<string, string> = { HTTP: 'HTTP', INDEX: 'Индексируемость', CANONICAL: 'Canonical', SITEMAP: 'Карты сайта', LINK: 'Ссылки', ONPAGE: 'Разметка страницы', MOBILE: 'Мобильные', MEDIA: 'Изображения', SCHEMA: 'Структурированные данные' };
+const auditCategories: Record<string, string> = { HTTP: 'HTTP', INDEX: 'Индексируемость', CANONICAL: 'Canonical', SITEMAP: 'Карты сайта', LINK: 'Ссылки', ONPAGE: 'Разметка страницы', MOBILE: 'Мобильные', MEDIA: 'Изображения', SCHEMA: 'Структурированные данные', INTL: 'Языковые версии', SOCIAL: 'Социальные карточки', CONTENT: 'Контент' };
 const auditStates: Record<string, string> = { fail: 'Нарушения', warn: 'Наблюдения', pass: 'Без замечаний', not_measured: 'Не измерено', not_applicable: 'Неприменимо', error: 'Ошибка правила' };
 const auditSeverity: Record<string, string> = { high: 'Высокая', medium: 'Средняя', low: 'Низкая', info: 'Информация' };
 

@@ -26,10 +26,11 @@ def page(url=ROOT, body=HTML, **overrides):
     return row | overrides
 
 
-def responses(pages, *, complete=True, sitemap_state='parsed', invalid_loc=0, targets=(), links=(), external=()):
-    report = evaluate({'scope': HOST, 'checked': pages, 'sitemaps': [{'url': ROOT + 'sitemap.xml', 'state': sitemap_state, 'invalid_loc': invalid_loc}],
+def responses(pages, *, complete=True, sitemap_state='parsed', invalid_loc=0, sitemap=None, targets=(), links=(), external=(), graph=()):
+    record = {'url': ROOT + 'sitemap.xml', 'state': sitemap_state, 'invalid_loc': invalid_loc} | (sitemap or {})
+    report = evaluate({'scope': HOST, 'checked': pages, 'sitemaps': [record],
                        'sitemap_urls': targets, 'edges': [{'source_url': ROOT, 'target_url': t} for t in links],
-                       'coverage_complete': complete, 'outgoing_checks': external})
+                       'coverage_complete': complete, 'outgoing_checks': external, 'pages': graph})
     return {r['id']: r for r in report['rules']}
 
 
@@ -88,6 +89,55 @@ class SiteAuditTests(unittest.TestCase):
             cases[key] = (responses([page(body=HTML.replace(before, after))]), base, no_home)
         for field in ('TITLE', 'DESCRIPTION', 'H1'):
             cases[f'ONPAGE.{field}_DUPLICATE'] = (with_target, base, incomplete)
+        cases['HTTP.FINAL_CLEARTEXT'] = (responses([page(effective_url='http://example.test/')]), base, no_home)
+        cases['HTTP.EMPTY_BODY'] = (responses([page(body=None, body_bytes=0)]), responses([page(body_bytes=1)]), base)
+        cases['HTTP.CONTENT_TYPE_MISSING'] = (responses([page(content_type='')]), base, no_home)
+        cases['CANONICAL.HTML_MISSING'] = (responses([page(body=HTML.replace('<link rel="canonical" href="/other">', ''))]), base, no_home)
+        cases['CANONICAL.HTTPS_TO_HTTP'] = (responses([page(body=HTML.replace('/other', 'http://example.test/other'))]), base, no_home)
+        for rule, bad, good in (
+            ('LINK.EMPTY_HREF', '<a href="">Empty</a>', '<a href="/about">About</a>'),
+            ('LINK.SCRIPT_HREF', '<a href="javascript:void(0)">Action</a>', '<a href="/about">About</a>'),
+            ('ONPAGE.HEADING_LEVEL_SKIP', '<h3>Details</h3>', '<h2>Details</h2>'),
+            ('ONPAGE.META_REFRESH', '<meta http-equiv="refresh" content="30">', ''),
+            ('MOBILE.VIEWPORT_ZOOM_DISABLED', '<meta name="viewport" content="width=device-width, user-scalable=no">', ''),
+            ('INTL.HREFLANG_MALFORMED', '<link rel="alternate" hreflang="en_US" href="/en/">', '<link rel="alternate" hreflang="en-US" href="/en/">'),
+            ('INTL.HREFLANG_INVALID_TARGET', '<link rel="alternate" hreflang="en" href="mailto:hello@example.test">', '<link rel="alternate" hreflang="en" href="/en/">'),
+        ):
+            cases[rule] = tuple(responses([page(body=HTML.replace('</html>', markup + '</html>'))]) for markup in (bad, good)) + (no_home,)
+        cases['ONPAGE.LANG_MALFORMED'] = (responses([page(body=HTML.replace('lang="ru"', 'lang="en_US"'))]), base, no_home)
+        cases['MEDIA.IMAGE_NO_SOURCE'] = (base, responses([page(body=HTML.replace('<img alt="">', '<img src="/image.png" alt="">'))]), no_home)
+        cases['MEDIA.IMAGE_DIMENSIONS_MISSING'] = (base, responses([page(body=HTML.replace('<img alt="">', '<img width="200" height="100" alt="">'))]), no_home)
+        og = {key: f'<meta property="og:{key}" content="value">' for key in ('title', 'type', 'image', 'url')}
+        for key, markup in og.items():
+            good = HTML.replace('</head>', ''.join(og.values()) + '</head>')
+            cases['SOCIAL.OG_' + key.upper() + '_MISSING'] = (responses([page(body=good.replace(markup, ''))]), responses([page(body=good)]), base)
+        namespace = ' xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'
+        entry = f'<url><loc>{OTHER}</loc><lastmod>2026-01-02T20:00:05Z</lastmod></url>'
+        sitemap = f'<urlset{namespace}>{entry}</urlset>'
+        sitemap_response = lambda xml: responses([ok], sitemap=inspect({'code': 200, 'body': xml.encode()}, HOST, 10))
+        for rule, xml in {
+            'XML_NAMESPACE': sitemap.replace(namespace, ''), 'EMPTY': sitemap.replace(entry, ''),
+            'DUPLICATE_LOC': sitemap.replace(entry, entry * 2), 'MULTIPLE_LOC_PER_ENTRY': sitemap.replace('</loc>', f'</loc><loc>{ROOT}</loc>'),
+            'INVALID_LASTMOD': sitemap.replace('2026-01-02T20:00:05Z', '2026-02-30'),
+        }.items():
+            cases['SITEMAP.' + rule] = (sitemap_response(xml), sitemap_response(sitemap), incomplete)
+        alternate = lambda url, lang: f'<link rel="alternate" hreflang="{lang}" href="{url}">'
+        local_set = alternate(ROOT, 'en') + alternate(OTHER, 'ru')
+        variants = lambda url, links: page(url, HTML.replace('</head>', links + '</head>'))
+        ru = variants(ROOT, local_set)
+        back = variants(OTHER, local_set)
+        cases['INTL.HREFLANG_LOCALE_CONFLICT'] = (
+            responses([variants(ROOT, local_set + alternate(ROOT + 'else', 'ru'))]), responses([ru]), base)
+        cases['INTL.HREFLANG_MISSING_SELF'] = (responses([variants(ROOT, alternate(OTHER, 'ru'))]), responses([ru]), base)
+        cases['INTL.HREFLANG_MISSING_RETURN'] = (responses([ru, target]), responses([ru, back]), responses([ru]))
+        cases['LINK.TARGET_SERVER_ERROR'] = (responses([ok, page(OTHER, None, status=503)], links=[OTHER]), with_target, incomplete)
+        cases['LINK.TARGET_NOINDEX'] = (responses([ok, noindex], links=[OTHER]), with_target, incomplete)
+        cases['LINK.DEEP_CLICK_PATH'] = (responses([ok], graph=[{'url': ROOT, 'depth': 5}]),
+                                         responses([ok], graph=[{'url': ROOT, 'depth': 0}]), incomplete)
+        cases['LINK.NO_INTERNAL_OUTBOUND'] = (base, responses([ok], links=[OTHER]), responses([page(state='links_capped')]))
+        main = HTML.replace('<h1>Heading</h1>', '<main>' + 'Detailed article content. ' * 7 + '</main>')
+        one, two = page(ROOT, main), page(OTHER, main.replace('<main>', '<main><nav>Different nav</nav>'))
+        cases['CONTENT.EXACT_MAIN_DUPLICATE'] = (responses([one, two]), responses([one]), responses([one], complete=False))
         self.assertEqual(set(cases), {r.id for r in RULES})
         self.assertEqual(len(cases), len(RULES))
         for rule_id, (bad, good, unknown) in cases.items():
@@ -106,8 +156,8 @@ class SiteAuditTests(unittest.TestCase):
         def doc(body, suffix=''):
             return {'code': 200, 'url': ROOT + 'sitemap.xml' + suffix, 'body': body}
         body = b'<urlset><url><loc>https://example.test/other</loc></url><url><loc>relative</loc></url></urlset>'
-        self.assertEqual(inspect(doc(gzip.compress(body), '.gz'), HOST, 1),
-                         {'kind': 'urlset', 'state': 'parsed', 'urls': {OTHER}, 'invalid_loc': 1, 'outside_scope': 0})
+        parsed = inspect(doc(gzip.compress(body), '.gz'), HOST, 1)
+        self.assertEqual((parsed['kind'], parsed['state'], parsed['urls'], parsed['invalid_loc']), ('urlset', 'parsed', {OTHER}, 1))
         self.assertEqual(inspect(doc(b'not-gzip', '.gz'), HOST, 8)['state'], 'invalid_gzip')
         self.assertEqual(inspect(doc(gzip.compress(b'x' * (XML_BYTES + 1)), '.gz'), HOST, 8)['state'], 'xml_budget_exceeded')
         self.assertEqual(inspect(doc(b'<!DOCTYPE urlset><urlset/>'), HOST, 8)['state'], 'invalid_xml')

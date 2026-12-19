@@ -63,8 +63,8 @@ The search for a better workflow became a product of its own. **SEO Assist is bu
 | **Keyword Gap** | Discover observed gaps between your domain and competitors across tracked queries. |
 | **Search profiles** | Maintain separate keyword sets and ranking histories by search engine, region, and device. |
 | **Backlink analytics** | Collect and review project-scoped backlink reports through SE Ranking Data API, with separate live HTML verification. |
-| **Site audit** | Run 43 tested HTTP and HTML rules, inspect evidence, compare saved runs, and schedule recurring checks. |
-| **Performance evidence** | Run optional native Lighthouse in an isolated browser worker or explicitly refresh PSI, CrUX, and verified webmaster observations. |
+| **Site audit** | Run 75 tested technical rules, inspect evidence, compare saved runs, and schedule recurring checks. |
+| **Performance and visibility evidence** | Run isolated Lighthouse and explicitly refresh optional PSI, CrUX, verified webmaster data, or Ahrefs Domain Rating. |
 | **Cost-aware collection** | Review request or credit estimates before paid jobs enter the queue. Reopen saved backlink reports without triggering new collection. |
 | **Demo mode** | Explore the workflow using synthetic data, with no credentials or paid API calls. |
 | **Your data, your history** | Keep project history locally, distinguish data sources, revisit past runs, and export rank reports. |

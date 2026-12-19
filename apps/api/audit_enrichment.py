@@ -16,12 +16,17 @@ PSI_URL = 'https://pagespeedonline.googleapis.com/pagespeedonline/v5/runPagespee
 CRUX_URL = 'https://chromeuxreport.googleapis.com/v1/records:queryRecord'
 GSC_URL = 'https://searchconsole.googleapis.com/v1/urlInspection/index:inspect'
 YANDEX_HOST_URL = 'https://api.webmaster.yandex.net/v4/user/{user_id}/hosts/{host_id}'
+AHREFS_DR_URL = 'https://api.ahrefs.com/v3/site-explorer/domain-rating'
+YANDEX_CREDENTIALS = ('YANDEX_WEBMASTER_ACCESS_TOKEN', 'YANDEX_WEBMASTER_USER_ID', 'YANDEX_WEBMASTER_HOST_ID')
+HOST_SOURCES = {'yandex_webmaster', 'yandex_visibility', 'ahrefs_dr'}
 
 ENV = {
     'psi': ('PSI_API_KEY',),
     'crux': ('CRUX_API_KEY',),
     'gsc': ('GSC_ACCESS_TOKEN', 'GSC_PROPERTY'),
-    'yandex_webmaster': ('YANDEX_WEBMASTER_ACCESS_TOKEN', 'YANDEX_WEBMASTER_USER_ID', 'YANDEX_WEBMASTER_HOST_ID'),
+    'yandex_webmaster': YANDEX_CREDENTIALS,
+    'yandex_visibility': YANDEX_CREDENTIALS,
+    'ahrefs_dr': ('AHREFS_API_KEY',),
 }
 SOURCES = tuple(ENV)
 FORM_FACTORS = {'mobile': 'PHONE', 'desktop': 'DESKTOP', 'tablet': 'TABLET'}
@@ -42,7 +47,7 @@ def _dns_name(value):
 
 
 def _config(source):
-    if source not in SOURCES:
+    if source not in SOURCES or (source == 'ahrefs_dr' and os.getenv('PAID_API_ENABLED') != 'true'):
         return ()
     values = tuple(os.getenv(name, '').strip() for name in ENV[source])
     if any(not re.fullmatch(r'[!-~]{1,4096}', value) for value in values):
@@ -57,7 +62,7 @@ def _config(source):
                 if url != f'https://{host}/' or urlsplit(prop).path not in ('', '/') or '?' in prop or '#' in prop:
                     return ()
                 values = token, f'https://{_dns_name(host)}/'
-        if source == 'yandex_webmaster':
+        if source in {'yandex_webmaster', 'yandex_visibility'}:
             _, user_id, host_id = values
             if not re.fullmatch(r'[1-9][0-9]{0,18}', user_id) or int(user_id) > 2**63 - 1:
                 return ()
@@ -182,7 +187,7 @@ def _gsc(client, config, url, host):
     return ({'kind': 'url_inspection', 'url': url, 'property': prop, **evidence} if evidence else None), observed, timedelta(days=30)
 
 
-def _yandex(client, config, url, host):
+def _verified_yandex_host(client, config, url, host):
     token, user_id, host_id = config
     scheme, configured_host, _ = host_id.split(':')
     if configured_host != host or not url.startswith(scheme + '://'):
@@ -195,6 +200,11 @@ def _yandex(client, config, url, host):
         raise _Unavailable('property_scope_mismatch')
     if detail['verified'] is not True:
         raise _Unavailable('property_not_verified')
+    return endpoint, headers, origin, detail
+
+
+def _yandex(client, config, url, host):
+    endpoint, headers, origin, _ = _verified_yandex_host(client, config, url, host)
     data = _request(client, 'GET', endpoint + '/diagnostics', headers)
     problems = {}
     for code, row in data['problems'].items():
@@ -207,6 +217,40 @@ def _yandex(client, config, url, host):
         problems[code] = {'severity': severity, 'state': state, 'last_state_update': updated.isoformat() if updated else None}
     # Issue changes are dated, but the diagnostics snapshot itself is not.
     return {'kind': 'host_diagnostics', 'origin': origin, 'problems': problems}, None, None
+
+
+def _yandex_visibility(client, config, url, host):
+    endpoint, headers, origin, detail = _verified_yandex_host(client, config, url, host)
+    evidence = {'kind': 'host_visibility', 'origin': origin}
+    status = detail.get('host_data_status')
+    if status in ('NOT_INDEXED', 'NOT_LOADED', 'OK'):
+        evidence['host_data_status'] = status
+    if status not in ('NOT_INDEXED', 'NOT_LOADED'):
+        data = _request(client, 'GET', endpoint + '/summary', headers)
+        for key, limit in (('sqi', 2**31), ('searchable_pages_count', 2**63), ('excluded_pages_count', 2**63)):
+            value = data.get(key)
+            if value is not None:
+                if type(value) is not int or not 0 <= value < limit:
+                    raise ValueError('invalid Yandex host statistic')
+                evidence[key] = value
+    # Summary has no provider timestamp; the app records receipt time only.
+    return (evidence if len(evidence) > 2 else None), None, None
+
+
+def _ahrefs_dr(client, config, host):
+    as_of = datetime.now(timezone.utc).date()
+    data = _request(client, 'GET', AHREFS_DR_URL, {'Authorization': f'Bearer {config[0]}'},
+                    params={'target': host, 'date': as_of.isoformat(), 'output': 'json'})
+    row = data.get('domain_rating')
+    if row is None:
+        return None, None, None
+    raw = row.get('domain_rating')
+    value = number(raw)
+    if raw is None:
+        return None, None, None
+    if value is None or value > 100:
+        raise ValueError('invalid Ahrefs Domain Rating')
+    return {'kind': 'domain_rating', 'domain': host, 'domain_rating': value, 'as_of': as_of.isoformat()}, as_of, timedelta(days=1)
 
 
 def collect(source, url, device, client=None, *, project_host=None):
@@ -238,8 +282,12 @@ def collect(source, url, device, client=None, *, project_host=None):
                 evidence, observed, max_age = _crux(http, config, url, device)
             elif source == 'gsc':
                 evidence, observed, max_age = _gsc(http, config, url, host)
-            else:
+            elif source == 'yandex_webmaster':
                 evidence, observed, max_age = _yandex(http, config, url, host)
+            elif source == 'yandex_visibility':
+                evidence, observed, max_age = _yandex_visibility(http, config, url, host)
+            else:
+                evidence, observed, max_age = _ahrefs_dr(http, config, host)
     except _Unavailable as exc:
         return result | {'status': 'error', 'reason': exc.args[0]}
     except httpx.TimeoutException:

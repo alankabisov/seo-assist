@@ -184,6 +184,30 @@ class BacklinkDatabaseTests(unittest.TestCase):
                 self.assertEqual(self.client.get(outside).json()['items'], [])
             self.assertEqual(self.client.get(own).json()['items'], [row])
 
+    def test_host_visibility_and_paid_dr_use_distinct_cached_observations(self):
+        main.migrate()
+        pid = main.create(main.Scope(domain='audit.example'))['id']
+        path = f'/api/v1/projects/{pid}/audit-sources'
+        env = {'AUDIT_ENRICHMENT_ENABLED': 'true', 'PAID_API_ENABLED': 'false', 'AHREFS_API_KEY': 'offline-test',
+               'YANDEX_WEBMASTER_ACCESS_TOKEN': 'offline-yandex', 'YANDEX_WEBMASTER_HOST_ID': 'https:audit.example:443',
+               'YANDEX_WEBMASTER_USER_ID': '1'}
+        rating = {'source': 'ahrefs_dr', 'confirm_paid': True}
+        with patch.dict(os.environ, env), patch('audit_sources_api.collect', return_value={'status': 'done'}) as fetch:
+            self.assertEqual(self.client.post(path, json=rating).status_code, 409)
+            fetch.assert_not_called()
+            yandex = self.client.post(path, json={'source': 'yandex_visibility', 'url': 'https://audit.example/child'}).json()
+            fetch.assert_called_once_with('yandex_visibility', 'https://audit.example/', 'desktop', project_host='audit.example')
+            fetch.reset_mock()
+            with patch.dict(os.environ, {'PAID_API_ENABLED': 'true'}):
+                self.assertEqual(self.client.post(path, json={'source': 'ahrefs_dr'}).status_code, 422)
+                self.assertEqual(self.client.post(path, json=rating | {'url': 'https://other.example/'}).status_code, 422)
+                self.assertEqual(self.client.post(path, json=rating | {'url': 'https://audit.example/?token=test'}).status_code, 422)
+                fetch.assert_not_called()
+                first = self.client.post(path, json=rating | {'url': 'http://audit.example/details'}).json()
+                self.assertEqual(self.client.post(path, json=rating).json(), first)
+                fetch.assert_called_once_with('ahrefs_dr', 'https://audit.example/', 'desktop', project_host='audit.example')
+            self.assertEqual(self.client.get(path).json()['items'], [first, yandex])
+
     def test_queue_credit_cache_filter_and_source_switch(self):
         main.migrate()
         names = ['example.ru', 'second.ru', 'third.ru']

@@ -14,10 +14,11 @@ PSI = 'https://pagespeedonline.googleapis.com/pagespeedonline/v5/runPagespeed'
 CRUX = 'https://chromeuxreport.googleapis.com/v1/records:queryRecord'
 GSC = 'https://searchconsole.googleapis.com/v1/urlInspection/index:inspect'
 YANDEX = f'https://api.webmaster.yandex.net/v4/user/42/hosts/https:{HOST}:443'
+AHREFS = 'https://api.ahrefs.com/v3/site-explorer/domain-rating'
 ENV = {'PSI_API_KEY': 'fixture-psi-key', 'CRUX_API_KEY': 'fixture-crux-key',
        'GSC_ACCESS_TOKEN': 'fixture-google-token', 'GSC_PROPERTY': f'https://{HOST}',
        'YANDEX_WEBMASTER_ACCESS_TOKEN': 'fixture-yandex-token', 'YANDEX_WEBMASTER_USER_ID': '42',
-       'YANDEX_WEBMASTER_HOST_ID': f'https:{HOST}:443'}
+       'YANDEX_WEBMASTER_HOST_ID': f'https:{HOST}:443', 'AHREFS_API_KEY': 'fixture-ahrefs-token', 'PAID_API_ENABLED': 'true'}
 
 
 def lab_response(device='mobile'):
@@ -60,7 +61,7 @@ class ContractTests(unittest.TestCase):
         self.fail(f'Unexpected upstream call to {request.url.host}')
 
     def test_environment_is_checked_at_invocation_and_absent_config_never_sends(self):
-        self.assertEqual(SOURCES, ('psi', 'crux', 'gsc', 'yandex_webmaster'))
+        self.assertEqual(SOURCES, ('psi', 'crux', 'gsc', 'yandex_webmaster', 'yandex_visibility', 'ahrefs_dr'))
         with patch.dict(os.environ, {}, clear=True), patch('audit_enrichment.httpx.Client') as open_client:
             for source in (*SOURCES, 'unsupported'):
                 self.assertFalse(configured(source))
@@ -227,6 +228,61 @@ class ContractTests(unittest.TestCase):
         empty = self.fetch('yandex_webmaster', lambda request: httpx.Response(200, json=(
             host_detail() if str(request.url) == YANDEX else {'problems': {}})))
         self.assertEqual((empty['status'], empty['evidence']['problems']), ('done', {}))
+
+    def test_yandex_visibility_reads_summary_for_exact_verified_host(self):
+        calls = []
+        def handler(request):
+            self.assertEqual(request.method, 'GET')
+            self.assertEqual(request.headers['Authorization'], 'OAuth ' + ENV['YANDEX_WEBMASTER_ACCESS_TOKEN'])
+            endpoint = str(request.url)
+            calls.append(endpoint)
+            if endpoint == YANDEX:
+                return httpx.Response(200, json=host_detail() | {'host_data_status': 'OK'})
+            self.assertEqual(endpoint, YANDEX + '/summary')
+            return httpx.Response(200, json={'sqi': 160, 'searchable_pages_count': 0, 'excluded_pages_count': 98})
+
+        result = self.fetch('yandex_visibility', handler)
+        self.assertEqual(calls, [YANDEX, YANDEX + '/summary'])
+        self.assertEqual(result['status'], 'done')
+        self.assertEqual(result['evidence'], {'kind': 'host_visibility', 'origin': f'https://{HOST}/', 'host_data_status': 'OK',
+                                              'sqi': 160, 'searchable_pages_count': 0, 'excluded_pages_count': 98})
+        self.assertIsNone(result['observed_at'])
+        with patch.dict(os.environ, {'YANDEX_WEBMASTER_HOST_ID': 'https:other.example:443'}):
+            self.assertEqual(self.fetch('yandex_visibility', self.assert_no_request)['reason'], 'property_scope_mismatch')
+
+    def test_yandex_visibility_does_not_convert_unavailable_counts_to_zero(self):
+        for state in ('NOT_INDEXED', 'NOT_LOADED'):
+            with self.subTest(state=state):
+                def handler(request):
+                    self.assertEqual(str(request.url), YANDEX)
+                    return httpx.Response(200, json=host_detail() | {'host_data_status': state})
+                result = self.fetch('yandex_visibility', handler)
+                self.assertEqual(result['evidence']['host_data_status'], state)
+                self.assertNotIn('searchable_pages_count', result['evidence'])
+                self.assertNotIn('sqi', result['evidence'])
+        def invalid(request):
+            return httpx.Response(200, json=host_detail() if str(request.url) == YANDEX else {'sqi': True})
+        self.assertEqual(self.fetch('yandex_visibility', invalid)['status'], 'error')
+
+    def test_ahrefs_domain_rating_is_opt_in_exact_and_never_estimated(self):
+        with patch.dict(os.environ, {'PAID_API_ENABLED': 'false'}):
+            self.assertFalse(configured('ahrefs_dr'))
+            self.assertEqual(self.fetch('ahrefs_dr', self.assert_no_request)['status'], 'not_configured')
+        self.assertEqual(self.fetch('ahrefs_dr', self.assert_no_request, project_host='other.example')['reason'], 'invalid_target')
+        def handler(request):
+            self.assertEqual(request.method, 'GET')
+            self.assertEqual(str(request.url.copy_with(query=None)), AHREFS)
+            self.assertEqual(request.headers['Authorization'], 'Bearer ' + ENV['AHREFS_API_KEY'])
+            self.assertEqual(dict(request.url.params), {'target': HOST, 'date': datetime.now(timezone.utc).date().isoformat(), 'output': 'json'})
+            return httpx.Response(200, json={'domain_rating': {'domain_rating': 0, 'ahrefs_rank': 10}})
+        result = self.fetch('ahrefs_dr', handler)
+        self.assertEqual(result['status'], 'done')
+        self.assertEqual(result['evidence'], {'kind': 'domain_rating', 'domain': HOST, 'domain_rating': 0, 'as_of': result['observed_at']})
+        for rating, status in ((None, 'not_measured'), (-1, 'error'), (101, 'error'), (True, 'error')):
+            with self.subTest(rating=rating):
+                result = self.fetch('ahrefs_dr', lambda _: httpx.Response(200, json={'domain_rating': {'domain_rating': rating}}))
+                self.assertEqual(result['status'], status)
+                self.assertIsNone(result['evidence'])
 
     def test_yandex_never_uses_diagnostics_for_other_or_unverified_site(self):
         for change in ({'host_id': 'https:other.example:443'}, {'ascii_host_url': 'https://other.example/'},

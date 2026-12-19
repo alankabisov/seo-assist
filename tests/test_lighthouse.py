@@ -94,7 +94,13 @@ class LighthouseTests(unittest.TestCase):
         report = {'pages': [{'url': ROOT, 'depth': 0}, {'url': ROOT + 'shop/a', 'depth': 1}, {'url': ROOT + 'shop/b', 'depth': 2}]}
         self.assertEqual(select_targets(HOST, 'path_groups', report), [ROOT, ROOT + 'shop/a'])
         self.assertEqual(len(select_targets(HOST, 'all_crawled', report)), 3)
-        raw = [{'url': ROOT, 'html': {'counts': {'h1': 1, 'title': 1}, 'canonical': [], 'duplicate_keys': {'title': text_key('raw')}}}]
-        result = compare_rendered(raw, {'url': ROOT, 'title': 'rendered', 'h1_count': 1})
-        self.assertEqual(result['changed'], {'title': True, 'description': False, 'h1_count': False, 'canonical': False})
+        raw = [{'url': ROOT, 'html': {'counts': {'h1': 1, 'title': 1}, 'canonical': [], 'noindex': False,
+                                      'markup': {'anchor_href': 2}, 'duplicate_keys': {'title': text_key('raw')}}}]
+        observed = {'url': ROOT, 'title': 'rendered', 'h1_count': 1, 'title_count': 1, 'description_count': 0,
+                    'canonical_count': 0, 'jsonld_count': 1, 'meta_noindex': 1, 'href_count': 4}
+        self.assertEqual(compare_rendered(raw, observed)['changed'],
+                         {'title': True, 'description': False, 'h1_count': False, 'canonical': False, 'title_count': False,
+                          'description_count': False, 'canonical_count': False, 'jsonld_count': True, 'meta_noindex': True, 'href_count': True})
+        self.assertNotIn('title', compare_rendered(raw, observed | {'title_count': 2})['changed'])
+        self.assertEqual(compare_rendered(raw, {'url': ROOT})['changed'], {})
         self.assertFalse(compare_rendered(raw, {'url': ROOT + 'other'})['raw_comparable'])

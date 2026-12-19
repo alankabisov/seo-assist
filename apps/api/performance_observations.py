@@ -2,7 +2,7 @@
 import math
 from statistics import median
 
-from site_audit_facts import text_key
+from site_audit_facts import resolve_href, text_key
 
 LAB_METRICS = {'first-contentful-paint': 'fcp_ms', 'largest-contentful-paint': 'lcp_ms', 'speed-index': 'speed_index_ms',
                'total-blocking-time': 'tbt_ms', 'cumulative-layout-shift': 'cls'}
@@ -65,17 +65,26 @@ def compare_rendered(raw_pages, rendered):
         return None
     result = {key: safe_text(rendered.get(key), 2048 if key in {'url', 'canonical'} else 500)
               for key in ('url', 'title', 'description', 'canonical', 'robots')}
-    result.update({key: number(rendered.get(key)) for key in ('h1_count', 'href_count')})
+    counts = {f'{field}_count': field for field in ('h1', 'title', 'description', 'canonical', 'jsonld')}
+    result.update({key: number(rendered.get(key)) for key in (*counts, 'href_count', 'meta_noindex')})
     raw = next((row['html'] for row in raw_pages if row['url'] == result['url'] and row.get('html')), None)
     changes = {}
     if raw:
+        for key, field in counts.items():
+            if result[key] is not None:
+                changes[key] = raw['counts'].get(field, 0) != result[key]
         for key in ('title', 'description'):
-            if raw['counts'].get(key, 0) <= 1 and raw.get('length', {}).get(key, 0) <= 500 and len(result[key] or '') < 500:
+            if (result[f'{key}_count'] in (0, 1) and raw['counts'].get(key, 0) <= 1
+                    and raw.get('length', {}).get(key, 0) <= 500 and len(result[key] or '') < 500):
                 changes[key] = raw['duplicate_keys'].get(key) != text_key(result[key] or '')
-        if result['h1_count'] is not None:
-            changes['h1_count'] = raw['counts'].get('h1', 0) != result['h1_count']
-        if raw['counts'].get('canonical', 0) <= 1 and None not in raw['canonical']:
-            changes['canonical'] = (raw['canonical'][0] if raw['canonical'] else None) != result['canonical']
+        target = resolve_href(result['url'], result['canonical']) if result['canonical'] and len(result['canonical']) < 2048 else None
+        if ((result['canonical_count'] == 0 or result['canonical_count'] == 1 and target)
+                and raw['counts'].get('canonical', 0) <= 1 and None not in raw['canonical']):
+            changes['canonical'] = next(iter(raw['canonical']), None) != target
+        if result['meta_noindex'] in (0, 1) and type(raw.get('noindex')) is bool:
+            changes['meta_noindex'] = raw['noindex'] != bool(result['meta_noindex'])
+        if result['href_count'] is not None and 'markup' in raw:
+            changes['href_count'] = raw['markup'].get('anchor_href', 0) != result['href_count']
     return {'observed': result, 'raw_comparable': raw is not None, 'changed': changes}
 
 

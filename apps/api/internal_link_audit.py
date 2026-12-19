@@ -95,6 +95,8 @@ def run_audit(domain):
                      'redirect_chain': doc['chain'], 'effective_url': doc['url'],
                      'content_type': content_type.split(';')[0].strip().lower()[:100],
                      'x_robots': x_robots[:500], 'header_noindex': header_noindex(x_robots)}
+            if doc['state'] == 'fetched' and 'body' in doc:
+                entry['body_bytes'] = len(doc['body'])
             checked_urls[url] = entry
             if code is not None and doc['state'] == 'fetched' and doc['chain']:
                 entry = effective.setdefault(doc['url'], {**entry, 'url': doc['url'], 'redirect_chain': []})
