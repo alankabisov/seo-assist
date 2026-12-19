@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from analysis import DEMO, csv_cell, hostname, normalize, report
 from backlinks import router as backlink_router
 from providers import DEPTH, SOURCE, limit, live_unavailable
+from search_regions import with_region_name
 
 ReportMode = Literal['demo', 'live', 'archive']
 SOURCES = {'demo': 'demo', 'live': SOURCE, 'archive': 'legacy_xmlriver'}
@@ -82,6 +83,20 @@ def project(con, identifier, lock=False):
     return row or fail(404, 'Проект не найден')
 
 
+def add_keywords(con, row, extra):
+    keys = list(dict.fromkeys(row['keywords'] + extra))
+    if len(keys) > 100:
+        fail(422, 'В проекте может быть не более 100 запросов')
+    if keys == row['keywords']:
+        return row
+    return con.execute('UPDATE projects SET keywords=%s WHERE id=%s RETURNING *', (Jsonb(keys), row['id'])).fetchone()
+
+
+def history_profiles(con, identifier):
+    old = con.execute('SELECT id FROM projects WHERE canonical_id=%s', (identifier,)).fetchall()
+    return [identifier, *(row['id'] for row in old)]
+
+
 @app.get('/health')
 @app.get('/api/v1/health')
 def health():
@@ -100,7 +115,8 @@ def integrations():
 @app.get('/api/v1/projects')
 def projects():
     with db() as con:
-        return con.execute('SELECT * FROM projects ORDER BY created_at DESC LIMIT 100').fetchall()
+        rows = con.execute('SELECT * FROM projects WHERE canonical_id IS NULL ORDER BY created_at DESC, id DESC LIMIT 100').fetchall()
+    return [with_region_name(row) for row in rows]
 
 
 @app.post('/api/v1/projects', status_code=201)
@@ -109,24 +125,31 @@ def create(data: Scope):
         host = hostname(data.domain)
     except ValueError:
         fail(422, 'Укажите корректное доменное имя')
+    keys = validated(data.keywords)
+    scope = (host, data.engine, data.region, data.device)
     with db() as con:
-        return con.execute('INSERT INTO projects (id, domain, keywords, engine, device, region) VALUES (%s,%s,%s,%s,%s,%s) RETURNING *', (uuid4(), host, Jsonb(validated(data.keywords)), data.engine, data.device, data.region)).fetchone()
+        row = con.execute('''INSERT INTO projects (id, keywords, domain, engine, region, device) VALUES (%s,%s,%s,%s,%s,%s)
+            ON CONFLICT (domain, engine, region, device) WHERE canonical_id IS NULL DO NOTHING RETURNING *''',
+                          (uuid4(), Jsonb(keys), *scope)).fetchone()
+        if row is None:
+            row = con.execute('''SELECT * FROM projects WHERE (domain,engine,region,device)=(%s,%s,%s,%s)
+                AND canonical_id IS NULL FOR UPDATE''', scope).fetchone()
+            row = add_keywords(con, row, keys)
+    return with_region_name(row)
 
 
 @app.get('/api/v1/projects/{identifier}')
 def get_project(identifier: UUID):
     with db() as con:
-        return project(con, identifier)
+        row = project(con, identifier)
+    return with_region_name(row)
 
 
 @app.post('/api/v1/projects/{identifier}/keywords/import')
 def import_keywords(identifier: UUID, data: Keywords):
     with db() as con:
-        row = project(con, identifier, lock=True)
-        keys = list(dict.fromkeys(row['keywords'] + validated(data.keywords)))
-        if len(keys) > 100:
-            fail(422, 'В проекте может быть не более 100 запросов')
-        return con.execute('UPDATE projects SET keywords=%s WHERE id=%s RETURNING *', (Jsonb(keys), identifier)).fetchone()
+        row = add_keywords(con, project(con, identifier, lock=True), validated(data.keywords))
+    return with_region_name(row)
 
 
 @app.get('/api/v1/projects/{identifier}/estimate')
@@ -184,7 +207,9 @@ def cancel(identifier: UUID):
 def job_history(identifier: UUID, mode: ReportMode = 'demo'):
     with db() as con:
         project(con, identifier)
-        return con.execute('SELECT id, mode, source, status, created_at, finished_at FROM jobs WHERE project_id=%s AND source=%s ORDER BY created_at DESC, id DESC LIMIT 50', (identifier, SOURCES[mode])).fetchall()
+        return con.execute('''SELECT id, mode, source, status, created_at, finished_at FROM jobs
+            WHERE project_id=ANY(%s) AND source=%s ORDER BY created_at DESC, id DESC LIMIT 50''',
+                           (history_profiles(con, identifier), SOURCES[mode])).fetchall()
 
 
 @app.get('/api/v1/projects/{identifier}/report')
@@ -192,14 +217,15 @@ def project_report(identifier: UUID, mode: ReportMode = 'demo', job_id: UUID | N
     source = SOURCES[mode]
     with db() as con:
         row = project(con, identifier)
+        profiles = history_profiles(con, identifier)
         run = None
         if job_id:
-            run = con.execute('SELECT id, keywords FROM jobs WHERE id=%s AND project_id=%s AND source=%s', (job_id, identifier, source)).fetchone()
+            run = con.execute('SELECT id, keywords FROM jobs WHERE id=%s AND project_id=ANY(%s) AND source=%s', (job_id, profiles, source)).fetchone()
             if not run:
                 fail(404, 'Срез не найден в выбранном проекте и источнике')
         elif mode == 'live':
-            run = con.execute('''SELECT id, keywords FROM jobs WHERE project_id=%s AND source=%s AND finished_at IS NOT NULL
-                ORDER BY created_at DESC, id DESC LIMIT 1''', (identifier, source)).fetchone()
+            run = con.execute('''SELECT id, keywords FROM jobs WHERE project_id=ANY(%s) AND source=%s AND finished_at IS NOT NULL
+                ORDER BY created_at DESC, id DESC LIMIT 1''', (profiles, source)).fetchone()
         keywords = run['keywords'] if run else row['keywords']
         if run:
             snapshots = con.execute('SELECT * FROM snapshots WHERE job_id=%s', (run['id'],)).fetchall()
@@ -207,9 +233,9 @@ def project_report(identifier: UUID, mode: ReportMode = 'demo', job_id: UUID | N
             snapshots = []
         else:
             snapshots = con.execute('''SELECT DISTINCT ON (keyword) s.* FROM snapshots s JOIN jobs j ON s.job_id=j.id
-                WHERE j.project_id=%s AND j.source=%s ORDER BY keyword, observed_at DESC, job_id DESC''', (identifier, source)).fetchall()
+                WHERE j.project_id=ANY(%s) AND j.source=%s ORDER BY keyword, observed_at DESC, job_id DESC''', (profiles, source)).fetchall()
     return {**report(row['domain'], keywords, {snap['keyword']: snap for snap in snapshots}, requested_depth=DEPTH if mode == 'live' else None),
-            'mode': mode, 'source': source, 'job_id': run['id'] if run else None, 'project': row}
+            'mode': mode, 'source': source, 'job_id': run['id'] if run else None, 'project': with_region_name(row)}
 
 
 @app.get('/api/v1/projects/{identifier}/export')

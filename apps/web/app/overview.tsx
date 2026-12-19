@@ -5,7 +5,7 @@ import { ArrowDownRight, ArrowRight, ArrowUpRight, ChartLineUp, Crosshair, Globe
 import Radar from './radar';
 
 export type Section = 'overview' | 'projects' | 'competitors' | 'keywords' | 'niches' | 'rankings' | 'links' | 'audit' | 'ai' | 'content' | 'reports' | 'integrations' | 'settings';
-export type Project = { id: string; domain: string; keywords: string[]; engine: string; region: string; device: string };
+export type Project = { id: string; domain: string; keywords: string[]; engine: string; region: string; region_name: string | null; device: string };
 export type Report = { job_id: string | null; total: number; covered: number; top3: number; top10: number; rows: { keyword: string; rank: number | null; state: string; returned_depth: number | null; observed_at?: string; error?: string; results: { host: string; rank: number; url: string; title: string; snippet: string }[] }[]; competitors: { domain: string; coverage: number; overlap: number; avg_rank: number }[] };
 export const engineName = (engine: string) => engine === 'yandex' ? 'Яндекс' : 'Google';
 

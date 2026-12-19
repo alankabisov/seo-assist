@@ -20,10 +20,13 @@ def request(path, body=None):
 def main():
     assert request('/health') == {'status': 'ok'}
     assert request('/integrations')['google_competitor_reason']
-    google = request('/projects', {'domain': 'edumaia.ru', 'engine': 'google', 'keywords': ['егэ математика профиль']})
+    domain = 'smoke.seo-assist.example'
+    google = request('/projects', {'domain': domain, 'engine': 'google', 'keywords': ['егэ математика профиль']})
     google_estimate = request(f"/projects/{google['id']}/estimate")
     assert not google_estimate['live_available'] and google_estimate['live_requests'] is None
-    project = request('/projects', {'domain': 'edumaia.ru', 'engine': 'yandex', 'device': 'mobile', 'region': '213'})
+    profile = {'domain': domain, 'engine': 'yandex', 'device': 'mobile', 'region': '213'}
+    project = request('/projects', profile)
+    assert request('/projects', profile)['id'] == project['id']
     path = f"/projects/{project['id']}"
     assert request(path + '/links/capabilities')['usage']['monthly_limit'] >= 0
     assert request(path + '/links/report?report=referring_domains')['status'] == 'not_fetched'
@@ -53,8 +56,8 @@ def main():
         time.sleep(.25)
     assert job['status'] == 'done' and job['completed'] == 3
     result = request(path + '/report?mode=demo')
-    assert (result['covered'], result['top10'], result['project']['region']) == (2, 1, '213')
-    assert [row['state'] for row in result['rows']] == ['ranked', 'outside_top_10', 'error']
+    assert (result['covered'], result['top10'], result['project']['region']) == (2, 0, '213')
+    assert [row['state'] for row in result['rows']] == ['outside_top_10', 'outside_top_10', 'error']
     assert result['source'] == 'demo'
     live = request(path + '/report?mode=live')
     assert live['covered'] == 0 and live['source'] == 'public_search_api_yandex'
@@ -62,7 +65,7 @@ def main():
     assert archive['covered'] == 0 and archive['source'] == 'legacy_xmlriver'
     assert request(path + '/jobs?mode=demo')[0]['id'] == job['id']
     assert request(path + '/report?job_id=' + job['id'])['rows'] == result['rows']
-    assert b'edumaia.ru,yandex,213,mobile,demo' in request(path + '/export')
+    assert f'{domain},yandex,213,mobile,demo'.encode() in request(path + '/export')
     bad_origin = Request(base + '/projects', data=b'{}', headers={'Content-Type': 'application/json', 'Origin': 'https://example.com'})
     try:
         urlopen(bad_origin, timeout=10)

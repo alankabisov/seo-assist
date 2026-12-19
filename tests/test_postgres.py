@@ -28,28 +28,39 @@ class PostgresTests(unittest.TestCase):
                   'PAID_API_ENABLED': 'true', 'YANDEX_CLOUD_FOLDER_ID': 'test', 'YANDEX_SEARCH_API_KEY': 'test',
                   'YANDEX_SEARCH_MAX_DAILY_REQUESTS': '2'}
         with patch.dict('os.environ', config), patch('providers.httpx.stream') as network:
-            historical = uuid4()
+            historical, duplicate = uuid4(), uuid4()
             stale, archived = uuid4(), uuid4()
             with main.db() as con:
                 path = Path(main.__file__).with_name('migrations') / '001.sql'
                 con.execute(path.read_text())
                 con.execute('CREATE TABLE schema_versions (name text PRIMARY KEY)')
                 con.execute('INSERT INTO schema_versions VALUES (%s)', (path.name,))
-                con.execute("INSERT INTO projects VALUES (%s,'target.example',%s,'yandex','desktop','')", (historical, Jsonb(['alpha', 'beta'])))
+                con.execute("INSERT INTO projects (id,domain,keywords,engine,device,region) VALUES (%s,'target.example',%s,'yandex','desktop','')",
+                            (historical, Jsonb(['alpha'])))
+                con.execute("INSERT INTO projects VALUES (%s,'target.example',%s,'yandex','desktop','',now() - interval '1 day')",
+                            (duplicate, Jsonb(['alpha', 'beta'])))
                 for identifier, status in ((stale, 'queued'), (archived, 'done')):
                     con.execute("INSERT INTO jobs (id,project_id,mode,status,requests,keywords,token) VALUES (%s,%s,'live',%s,2,%s,%s)",
-                                (identifier, historical, status, Jsonb(['alpha', 'beta']), uuid4()))
+                                (identifier, duplicate, status, Jsonb(['alpha', 'beta']), uuid4()))
                 con.execute('INSERT INTO snapshots (job_id,keyword,results) VALUES (%s,%s,%s)', (archived, 'alpha', Jsonb([])))
             main.migrate()
             main.migrate()
             self.assertEqual(main.get_job(stale)['status'], 'failed')
+            self.assertEqual(main.get_project(duplicate)['canonical_id'], historical)
+            self.assertEqual(main.get_project(historical)['keywords'], ['alpha', 'beta'])
+            self.assertEqual(main.create(main.Scope(domain='https://TARGET.example/path'))['id'], historical)
+            self.assertIn(archived, [item['id'] for item in main.job_history(historical, 'archive')])
+            self.assertEqual(main.project_report(historical, 'archive', archived)['covered'], 1)
             self.assertEqual(main.project_report(historical, 'archive')['covered'], 1)
             self.assertEqual(main.project_report(historical, 'live')['covered'], 0)
             with self.assertRaises(HTTPException) as error:
                 main.project_report(historical, 'live', archived)
             self.assertEqual(error.exception.status_code, 404)
-            another = main.create(main.Scope(domain='second.example', keywords=['alpha', 'beta']))['id']
-            google = main.create(main.Scope(domain='second.example', keywords=['alpha'], engine='google'))['id']
+            another = main.create(main.Scope(domain='second.example', keywords=['alpha', 'beta'], region='213'))['id']
+            google = main.create(main.Scope(domain='second.example', keywords=['alpha'], engine='google', region='1011969'))['id']
+            self.assertEqual({p['id']: (p['region'], p['region_name']) for p in main.projects()}, {
+                historical: ('', None), another: ('213', 'Москва'), google: ('1011969', 'Moscow, Moscow, Russia'),
+            })
             for project_id, approved, maximum in ((historical, False, 2), (historical, True, 1), (google, True, 1)):
                 with self.assertRaises(HTTPException) as error:
                     main.create_job(project_id, main.Run(mode='live', token=uuid4(), approved=approved, max_requests=maximum))
@@ -86,6 +97,14 @@ class PostgresTests(unittest.TestCase):
             self.assertEqual([row['state'] for row in latest['rows']], ['error', 'no_snapshot'])
             self.assertEqual(main.project_report(item, 'live', job['id'])['covered'], 2)
             self.assertIn(SOURCE.encode(), main.export(item, 'live', job['id']).body)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                created = list(pool.map(lambda key: main.create(main.Scope(domain='concurrent.example', keywords=[key])), ('alpha', 'beta')))
+            profile_id = created[0]['id']
+            self.assertEqual(created[1]['id'], profile_id)
+            self.assertCountEqual(main.get_project(profile_id)['keywords'], ['alpha', 'beta'])
+            self.assertNotEqual(main.create(main.Scope(domain='concurrent.example', device='mobile'))['id'], profile_id)
+            self.assertNotEqual(main.create(main.Scope(domain='concurrent.example', region='213'))['id'], profile_id)
             network.assert_not_called()
 
     @staticmethod

@@ -61,7 +61,7 @@ class BacklinkDatabaseTests(unittest.TestCase):
         added = self.client.post(path + '/monitors', json={'source_url': SRC, 'target_url': TARGET, 'interval_hours': 24})
         self.assertEqual(added.status_code, 202)
         self.assertEqual(self.client.post(path + '/monitors', json={'source_url': SRC, 'target_url': 'https://other.ru/'}).status_code, 422)
-        other = str(main.create(main.Scope(domain='example.ru'))['id'])
+        other = str(main.create(main.Scope(domain='example.ru', device='mobile'))['id'])
         other_history = self.client.get(f'/api/v1/projects/{other}/links/monitors').json()['items']
         self.assertEqual([row['id'] for row in other_history], [preserved])  # historical domain-scoped imports remain visible locally
         self.assertEqual(self.client.post(path + '/internal-audit', json={}).status_code, 202)
