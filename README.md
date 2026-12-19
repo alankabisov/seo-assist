@@ -62,6 +62,8 @@ The search for a better workflow became a product of its own. **SEO Assist is bu
 | **Keyword Gap** | Discover observed gaps between your domain and competitors across tracked queries. |
 | **Search profiles** | Maintain separate keyword sets and ranking histories by search engine, region, and device. |
 | **Backlink analytics** | Collect and review domain-scoped backlink reports through SE Ranking Data API, with separate live HTML verification. |
+| **Site audit** | Run 43 tested HTTP and HTML rules, inspect evidence, compare saved runs, and schedule recurring checks. |
+| **Performance evidence** | Run optional native Lighthouse in an isolated browser worker or explicitly refresh PSI, CrUX, and verified webmaster observations. |
 | **Cost-aware collection** | Review request or credit estimates before paid jobs enter the queue. Reopen saved backlink reports without triggering new collection. |
 | **Your data, your history** | Keep project history locally, distinguish data sources, revisit past runs, and export rank reports. |
 
@@ -176,6 +178,12 @@ Live HTML checks are stored separately from provider data. Both paid backlink co
 
 See [Backlinks: provider setup, crawler, and migration from Common Crawl](docs/BACKLINKS.md).
 
+### Site audit and Lighthouse
+
+Site Audit provides bounded HTTP crawls with evidence, rule filters, exports and comparison. Enable crawling with `BACKLINK_VERIFY_ENABLED=true` and the `backlink-verify` Compose profile. To add native mobile/desktop Lighthouse and a JavaScript observation, opt in with `LIGHTHOUSE_ENABLED=true` and the `lighthouse` profile. The browser has no direct network access; its lab results reflect a restricted same-host gateway rather than the complete end-user experience.
+
+See the [audit guide](docs/audit/README.md) for the test commands, optional provider setup and operational limits, and the [benchmark matrix](docs/audit/benchmark-matrix.md) for coverage and gaps.
+
 ## Architecture
 
 SEO Assist is designed as a local application with a web interface, an API, and background collection jobs.
@@ -198,6 +206,8 @@ Provider calls are opt-in. PostgreSQL stores project data, history, and the job 
 | `apps/api/providers.py` and `worker.py` | Yandex Search API adapter and background jobs |
 | `apps/api/analysis.py` | Keyword and competitor overlap calculations |
 | `apps/api/backlinks.py` and `backlink_*.py` | Backlink reports, provider adapters, credit-aware jobs, and URL observations |
+| `apps/api/site_audit.py` and `audit_enrichment.py` | Deterministic crawl rules and separate optional provider evidence |
+| `apps/lighthouse/` and `apps/api/lighthouse_jobs.py` | Isolated Chromium, native Lighthouse, and the bounded lab queue and gateway |
 | `apps/api/migrations/` | PostgreSQL schema migrations |
 | `docs/` | Architecture, specifications, data sources, security, and roadmap |
 
@@ -228,15 +238,16 @@ Run `make smoke` only against a disposable instance. It creates test profiles an
 | [Data sources](docs/DATA_SOURCES.md) | Provider boundaries and data provenance |
 | [Account setup](docs/SETUP_ACCOUNTS.md) | Configure optional live search access |
 | [Backlink analytics](docs/BACKLINKS.md) | Provider setup, crawling, and migration |
+| [Site audit and Lighthouse](docs/audit/README.md) | Start audits, read evidence, connect providers, and run isolation tests |
 | [Roadmap](docs/ROADMAP.md) | Project direction and upcoming work |
 | [Acceptance criteria](docs/ACCEPTANCE.md) | Functional and integration checks |
 | [Security](docs/SECURITY.md) | Security constraints and operational guidance |
 
 ## Project status
 
-SEO Assist is an evolving local-first product. Rank tracking, competitor analysis, Keyword Gap, and domain-scoped backlink reporting are the current focus.
+SEO Assist is an evolving local-first product. Rank tracking, keyword and backlink reports, bounded technical audits, and optional lab performance measurements are available.
 
-Paid Yandex live execution remains unvalidated. Wordstat, site-owner OAuth, GEO (generative engine optimization), a comprehensive technical SEO audit, and SaaS authentication are not implemented yet.
+Paid live execution remains unvalidated. The audit does not provide full browser-crawl or enterprise coverage. OAuth authorization and refresh flows, Wordstat, GEO (generative engine optimization), alerts, and SaaS authentication are not implemented yet.
 
 See the [roadmap](docs/ROADMAP.md) for the broader direction.
 

@@ -350,11 +350,15 @@ def enqueue_crawl(identifier, kind, brand=None):
                            (item['id'], kind, brand)).fetchone()
 
 
-def latest_crawl(identifier, kind):
+def latest_crawl(identifier, kind, run_id=None):
     with db() as con:
         item = project(con, identifier)
-        return con.execute('''SELECT id,status,created_at,finished_at,result FROM internal_link_audits
-            WHERE project_id=ANY(%s) AND kind=%s ORDER BY id DESC LIMIT 1''', (item['ids'], kind)).fetchone() or {'status': 'not_fetched'}
+        row = con.execute('''SELECT id,status,created_at,finished_at,result FROM internal_link_audits
+            WHERE project_id=ANY(%s) AND kind=%s AND (%s::bigint IS NULL OR id=%s)
+            ORDER BY id DESC LIMIT 1''', (item['ids'], kind, run_id, run_id)).fetchone()
+    if not row and run_id is not None:
+        raise HTTPException(404, 'Обход не найден')
+    return row or {'status': 'not_fetched'}
 
 
 @router.post(ROOT + '/internal-audit', status_code=202)
@@ -363,8 +367,87 @@ def start_audit(identifier: UUID):
 
 
 @router.get(ROOT + '/internal-audit')
-def last_audit(identifier: UUID):
-    return latest_crawl(identifier, 'internal')
+def last_audit(identifier: UUID, run_id: Annotated[int | None, Query(ge=1, le=2**63-1)] = None):
+    return latest_crawl(identifier, 'internal', run_id)
+
+
+@router.get(ROOT + '/internal-audit/history')
+def audit_history(identifier: UUID, before: Annotated[int | None, Query(ge=1, le=2**63-1)] = None):
+    with db() as con:
+        item = project(con, identifier)
+        return con.execute('''SELECT id,status,created_at,finished_at,result->'technical'->'version' AS rule_version
+            FROM internal_link_audits WHERE project_id=ANY(%s) AND kind='internal' AND (%s::bigint IS NULL OR id<%s)
+            ORDER BY id DESC LIMIT 25''', (item['ids'], before, before)).fetchall()
+
+
+@router.get(ROOT + '/internal-audit/compare')
+def compare_audits(identifier: UUID, run_id: Annotated[int, Query(ge=1, le=2**63-1)],
+                   baseline_id: Annotated[int | None, Query(ge=1, le=2**63-1)] = None):
+    from site_audit_diff import compare_site_audits
+
+    if baseline_id is not None and baseline_id >= run_id:
+        raise HTTPException(422, 'Исходный запуск должен предшествовать сравниваемому')
+    current = latest_crawl(identifier, 'internal', run_id)
+    if current['status'] != 'done':
+        raise HTTPException(409, 'Сравниваемый обход ещё не завершён')
+    with db() as con:
+        item = project(con, identifier)
+        previous = con.execute('''SELECT id,result FROM internal_link_audits WHERE project_id=ANY(%s) AND kind='internal' AND status='done'
+            AND id<%s AND (%s::bigint IS NULL OR id=%s) ORDER BY id DESC LIMIT 1''',
+                               (item['ids'], run_id, baseline_id, baseline_id)).fetchone()
+    if baseline_id is not None and not previous:
+        raise HTTPException(404, 'Исходный обход не найден')
+    return {'run_id': run_id, 'baseline_id': previous['id'] if previous else None,
+            'comparison': compare_site_audits(previous['result'], current['result']) if previous else None}
+
+
+class AuditSchedule(BaseModel):
+    interval_hours: int | None = Field(ge=24, le=720)
+
+
+@router.get(ROOT + '/internal-audit/schedule')
+def read_audit_schedule(identifier: UUID):
+    with db() as con:
+        item = project(con, identifier)
+        return con.execute('''SELECT interval_hours,next_due FROM site_audit_schedules WHERE project_id=ANY(%s) LIMIT 1''',
+                           (item['ids'],)).fetchone() or {'interval_hours': None, 'next_due': None}
+
+
+@router.post(ROOT + '/internal-audit/schedule')
+def save_audit_schedule(identifier: UUID, data: AuditSchedule):
+    if data.interval_hours and not verification_enabled():
+        raise HTTPException(409, 'Локальный краулер выключен')
+    with db() as con:
+        item = project(con, identifier)
+        con.execute('SELECT pg_advisory_xact_lock(45005)')
+        con.execute('DELETE FROM site_audit_schedules WHERE project_id=ANY(%s)', (item['ids'],))
+        if data.interval_hours is None:
+            return {'interval_hours': None, 'next_due': None}
+        return con.execute('''INSERT INTO site_audit_schedules(project_id,interval_hours,next_due)
+            VALUES (%s,%s,now()+make_interval(hours=>%s)) RETURNING interval_hours,next_due''',
+                           (item['id'], data.interval_hours, data.interval_hours)).fetchone()
+
+
+@router.get(ROOT + '/internal-audit/export')
+def audit_export(identifier: UUID, run_id: Annotated[int, Query(ge=1, le=2**63-1)], format: Literal['csv', 'json'] = 'json'):
+    report = latest_crawl(identifier, 'internal', run_id)
+    technical = (report['result'] or {}).get('technical')
+    if not technical or report['status'] != 'done':
+        raise HTTPException(409, 'В этом обходе нет сохранённого технического аудита')
+    headers = {'Content-Disposition': f'attachment; filename="seo-assist-audit-{run_id}-v{technical["version"]}.{format}"',
+               'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
+    if format == 'json':
+        return Response(json.dumps(report, ensure_ascii=False, default=str), media_type='application/json', headers=headers)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(('run_id', 'finished_at', 'source', 'coverage_complete', 'rule_id', 'rule_version', 'status', 'severity',
+                     'url', 'evidence', 'recommendation', 'reference'))
+    for rule in technical['rules']:
+        for row in rule['findings']:
+            writer.writerow(tuple(map(csv_cell, (run_id, report['finished_at'], technical['source'], report['result']['coverage_complete'],
+                                                 rule['id'], rule['version'], 'fail' if rule['kind'] == 'hard' else 'warn', rule['severity'],
+                                                 row['url'], json.dumps(row['evidence'], ensure_ascii=False), rule['fix'], rule['source']))))
+    return Response(buf.getvalue(), media_type='text/csv', headers=headers)
 
 
 class Brand(BaseModel):

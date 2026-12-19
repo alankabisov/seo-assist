@@ -170,8 +170,7 @@ class LinkTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 public_ip('site.test', 443)
         with patch('backlink_verify.pinned_get', side_effect=[(404, {}, b''), (302, {'Location': 'http://169.254.169.254/'}, b'')]) as network, patch('backlink_verify.time.sleep'):
-            with self.assertRaises(ValueError):
-                SafeCrawler(None).get(SRC)
+            self.assertEqual(SafeCrawler(None).get(SRC)['state'], 'redirect_invalid_location')
             self.assertEqual(network.call_count, 2)
         with patch('backlink_verify.pinned_get', side_effect=[(404, {}, b''), (302, {'Location': SRC}, b'')]), patch('backlink_verify.time.sleep'):
             self.assertEqual(SafeCrawler(None).get(SRC)['state'], 'redirect_loop')

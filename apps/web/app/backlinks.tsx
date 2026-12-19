@@ -1,6 +1,9 @@
 'use client';
 
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import AuditLab from './audit-lab';
+import AuditOperations from './audit-operations';
+import AuditSources from './audit-sources';
 import type { Project } from './overview';
 
 const tabs = {
@@ -37,7 +40,8 @@ const labels: Record<string, string> = {
   label: 'Значение', count: 'Количество', excerpt: 'Контекст упоминания', serp_observed_at: 'Снимок выдачи', evidence: 'Свидетельства',
   priority: 'Приоритет', confidence: 'Уверенность', expected_effect: 'Ожидаемый результат',
   depth: 'Глубина', incoming: 'Входящие', relative_weight: 'Вес в выборке', redirect_chain: 'Цепочка адресов', state: 'Результат',
-  effective_url: 'Ответивший адрес', reason: 'Основание',
+  effective_url: 'Ответивший адрес', reason: 'Основание', target: 'Целевой адрес', content_type: 'Тип ответа', x_robots: 'X-Robots-Tag',
+  invalid_loc: 'Некорректные loc', outside_scope: 'За пределами хоста',
 };
 const words: Record<string, string> = {
   queued: 'В очереди', running: 'Выполняется', done: 'Готово', failed: 'Ошибка', present: 'Найдена в HTML', reported: 'Импортировано',
@@ -68,7 +72,9 @@ type Quote = { max_credits: number; usage: Usage; cache_hit: boolean; report: st
 type Job = { id: string | null; status: string; message?: string; charged?: number };
 type MonitorData = { items: Row[]; next_cursor?: number };
 type Mentions = { status: string; result?: { brand: string; checked: Row[]; has_candidates: boolean } };
-type Internal = { status: string; finished_at?: string; result?: { scope: string; max_pages: number; coverage_complete: boolean; pages: Row[]; checked: Row[]; edges: Row[]; outgoing_checks: Row[]; orphan_candidates: string[]; suggestions: Row[]; anchors: [string, number][] } };
+type AuditRule = { id: string; title: string; severity: string; kind: string; fix: string; source: string; findings: Row[]; counts: Record<string, number>; unavailable_reasons: Record<string, number> };
+type AuditRun = { id: number; status: string; created_at: string };
+type Internal = { id?: number; status: string; finished_at?: string; result?: { scope: string; max_pages: number; attempted?: number; remaining_known?: number; coverage_complete: boolean; pages: Row[]; checked: Row[]; edges: Row[]; outgoing_checks: Row[]; sitemaps?: Row[]; orphan_candidates: string[]; suggestions: Row[]; anchors: [string, number][]; technical?: { version: number; rules: AuditRule[] } } };
 type Gap = { provider: string; coverage_complete: boolean; total: number; profiles: { target: string; loaded: number; total: number | null; fetched_at?: string; complete: boolean }[]; matrix: { target: string; counts: number[] }[]; items: { domain: string; competitors: string[]; shared: boolean | null; score: number | null; stage: string; action?: string; reasons: string[] }[] };
 
 function value(data: unknown): ReactNode {
@@ -90,6 +96,53 @@ function Table({ columns, rows, action, metrics }: { columns: string[]; rows: Ro
   return <div className="tableScroll"><table><thead><tr>{columns.map(col => <th scope="col" key={col}>{metrics?.[col] ?? labels[col] ?? col}</th>)}{action && <th scope="col">Действие</th>}</tr></thead><tbody>
     {rows.map((row, i) => <tr key={String(row.id ?? i)}>{columns.map(col => <td className={col.includes('url') ? 'linkUrl' : undefined} key={col}>{value(row[col])}</td>)}{action && <td>{action(row)}</td>}</tr>)}
   </tbody></table></div>;
+}
+
+const auditCategories: Record<string, string> = { HTTP: 'HTTP', INDEX: 'Индексируемость', CANONICAL: 'Canonical', SITEMAP: 'Карты сайта', LINK: 'Ссылки', ONPAGE: 'Разметка страницы', MOBILE: 'Мобильные', MEDIA: 'Изображения', SCHEMA: 'Структурированные данные' };
+const auditStates: Record<string, string> = { fail: 'Нарушения', warn: 'Наблюдения', pass: 'Без замечаний', not_measured: 'Не измерено', not_applicable: 'Неприменимо', error: 'Ошибка правила' };
+const auditSeverity: Record<string, string> = { high: 'Высокая', medium: 'Средняя', low: 'Низкая', info: 'Информация' };
+
+function AuditRuleDetails({ rule, search }: { rule: AuditRule; search: string }) {
+  const [open, setOpen] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const showAll = `${rule.title} ${rule.id}`.toLowerCase().includes(search);
+  const findings = rule.findings.filter(row => showAll || JSON.stringify(row).toLowerCase().includes(search));
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{rule.title} · {rule.counts.fail + rule.counts.warn} · {auditSeverity[rule.severity]}</summary>
+    {open && <><p className="linkMeta">{rule.id} · {Object.entries(rule.counts).filter(([, count]) => count > 0).map(([state, count]) => `${auditStates[state]}: ${count}`).join(' · ') || 'Нет объектов для проверки'}</p>
+      <p>{rule.fix} <a href={rule.source} target="_blank" rel="noreferrer">Источник критерия</a></p>
+      {Object.keys(rule.unavailable_reasons).length > 0 && <details><summary>Причины отсутствия оценки</summary>{value(rule.unavailable_reasons)}</details>}
+      {findings.length > 0 && <Table rows={findings.slice(offset, offset + 25)} columns={['url', 'evidence']}/>}
+      {findings.length > 25 && <div className="linkControls"><button type="button" className="secondary" disabled={offset === 0} onClick={() => setOffset(offset - 25)}>Назад</button>
+        <span>{offset + 1}–{Math.min(offset + 25, findings.length)} / {findings.length}</span><button type="button" className="secondary" disabled={offset + 25 >= findings.length} onClick={() => setOffset(offset + 25)}>Далее</button></div>}
+    </>}
+  </details>;
+}
+
+function AuditFindings({ report, path }: { report: Internal; path: string }) {
+  const [category, setCategory] = useState('');
+  const [state, setState] = useState('issues');
+  const [severity, setSeverity] = useState('');
+  const [search, setSearch] = useState('');
+  const technical = report.result?.technical;
+  if (!technical) return <p>В этом сохранённом запуске есть только данные по ссылкам. Для технических правил запустите новый обход.</p>;
+  const term = search.trim().toLowerCase();
+  const rules = technical.rules.filter(rule => (!category || rule.id.startsWith(category + '.')) && (!severity || rule.severity === severity) &&
+    (!state || (state === 'issues' ? rule.counts.fail + rule.counts.warn : rule.counts[state]) > 0) &&
+    (!term || `${rule.title} ${rule.id}`.toLowerCase().includes(term) || rule.findings.some(row => JSON.stringify(row).toLowerCase().includes(term))));
+  const count = (status: string) => technical.rules.reduce((total, rule) => total + rule.counts[status], 0);
+  return <section aria-label="Технические проверки"><h3>Технические проверки</h3>
+    <p className="linkMeta">Правил: {technical.rules.length} · версия {technical.version} · исходный HTML и HTTP. Проверка не определяет, есть ли URL в индексе.</p>
+    <p>Нарушения: {count('fail')} · Наблюдения: {count('warn')} · Не измерено: {count('not_measured')}</p>
+    {report.id && <p>Выгрузить запуск: <a href={`/api/v1${path}/internal-audit/export?run_id=${report.id}&format=csv`}>CSV замечаний</a> · <a href={`/api/v1${path}/internal-audit/export?run_id=${report.id}`}>Полный JSON</a></p>}
+    <div className="linkControls">
+      <label className="linkField">Категория<select value={category} onChange={event => setCategory(event.target.value)}><option value="">Все</option>{Object.entries(auditCategories).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
+      <label className="linkField">Результат<select value={state} onChange={event => setState(event.target.value)}><option value="issues">Нарушения и наблюдения</option><option value="">Все правила</option>{Object.entries(auditStates).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
+      <label className="linkField">Важность<select value={severity} onChange={event => setSeverity(event.target.value)}><option value="">Любая</option>{Object.entries(auditSeverity).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
+      <label className="linkField">Поиск<input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="URL, название или код"/></label>
+    </div>
+    {rules.length ? rules.map(rule => <AuditRuleDetails key={`${rule.id}:${term}`} rule={rule} search={term}/>) : <p role="status">Нет правил с выбранными результатами. Это не подтверждает отсутствие проблем вне выборки.</p>}
+  </section>;
 }
 
 function Trend({ points }: { points: { date: string; value: number }[] }) {
@@ -132,6 +185,8 @@ export default function Backlinks({ project, request, initialTab = 'overview' }:
   const [monitors, setMonitors] = useState<MonitorData>();
   const [before, setBefore] = useState<number>();
   const [internal, setInternal] = useState<Internal>();
+  const [auditRun, setAuditRun] = useState<number>();
+  const [auditHistory, setAuditHistory] = useState<AuditRun[]>([]);
   const [brand, setBrand] = useState('');
   const [mentions, setMentions] = useState<Mentions>();
   const [competitors, setCompetitors] = useState('');
@@ -204,8 +259,13 @@ export default function Backlinks({ project, request, initialTab = 'overview' }:
           const result = await request<MonitorData>(path + '/monitors' + (before ? `?before=${before}` : ''));
           if (active) setMonitors(result);
         } else if (tab === 'internal') {
-          const result = await request<Internal>(path + '/internal-audit');
+          const result = await request<Internal>(path + '/internal-audit' + (auditRun ? `?run_id=${auditRun}` : ''));
           if (active) setInternal(result);
+          if (!['queued', 'running'].includes(result.status) || auditRun) {
+            const history = await request<AuditRun[]>(path + '/internal-audit/history');
+            if (active) setAuditHistory(history);
+            return;
+          }
         } else {
           const result = await request<Mentions>(path + '/mentions');
           if (active) setMentions(result);
@@ -215,7 +275,7 @@ export default function Backlinks({ project, request, initialTab = 'overview' }:
     }
     void get();
     return () => { active = false; clearTimeout(timer); };
-  }, [tab, before, revision, request, path]);
+  }, [tab, before, revision, request, path, auditRun]);
 
   function choose(next: Tab) {
     setTab(next); setType(reportTabs[next]?.[0] ?? 'summary'); setOffset(0); setError(''); setQuote(undefined); setNotice('');
@@ -269,7 +329,7 @@ export default function Backlinks({ project, request, initialTab = 'overview' }:
     : ['domain', 'backlinks', 'follow', 'domain_authority', 'first_seen_at', ...(type === 'domain_changes' ? ['status', 'event_at'] : [])];
 
   return <div className="linkWorkspace">
-    <nav className="chartTabs linkTabs" aria-label="Ссылочные отчёты">{Object.entries(tabs).map(([key, title]) => <button key={key} type="button" aria-pressed={tab === key} onClick={() => choose(key as Tab)}>{title}</button>)}</nav>
+    {initialTab !== 'internal' && <nav className="chartTabs linkTabs" aria-label="Ссылочные отчёты">{Object.entries(tabs).map(([key, title]) => <button key={key} type="button" aria-pressed={tab === key} onClick={() => choose(key as Tab)}>{title}</button>)}</nav>}
     {err && <div role="alert" className="error">{err}</div>}
     {notice && <p role="status" className="linkMeta">{notice}</p>}
     {job && job.status !== 'cached' && <p role="status" className="linkMeta">Задание: {words[job.status] ?? job.status}{job.message ? `. ${job.message}` : ''}{job.charged != null ? `. Учтено кредитов: ${job.charged}` : ''}.</p>}
@@ -352,19 +412,32 @@ export default function Backlinks({ project, request, initialTab = 'overview' }:
       {monitors?.items.length ? <Table rows={monitors.items} columns={['source_url', 'target_url', 'source', 'status', 'http_status', 'observed_at', 'checked_at', 'interval_hours', 'events', 'evidence', 'crawl_details']} action={row => row.target_url ? <button className="secondary" onClick={() => { setDonor(String(row.source_url)); setDestination(String(row.target_url)); setIntervalHours(String(row.interval_hours ?? '')); }}>Настроить</button> : null}/> : <p>{monitors ? 'Проверок пока нет.' : 'Загрузка наблюдений…'}</p>}
       <div className="linkControls">{before && <button className="secondary" onClick={() => setBefore(undefined)}>Последние</button>}{monitors?.next_cursor && <button className="secondary" onClick={() => setBefore(monitors.next_cursor)}>Ранее</button>}</div>
     </section>}
-    {tab === 'internal' && <section className="panel linkPanel"><div className="panelHead"><h2>Внутренняя перелинковка</h2><button className="primary" disabled={busy || !caps?.verification_enabled || ['queued', 'running'].includes(internal?.status ?? '')} onClick={() => void action(async () => { setInternal(await request<Internal>(path + '/internal-audit', {})); reload(n => n + 1); })}>Запустить обход</button></div>
-      <p className="linkMeta">Обход точного хоста {project.domain} без платного API. Проверенные URL и кандидаты в сироты относятся только к наблюдаемому графу.</p>
+    {tab === 'internal' && <section className="panel linkPanel"><div className="panelHead"><h2>Технический аудит и перелинковка</h2><button className="primary" disabled={busy || !caps?.verification_enabled || ['queued', 'running'].includes(internal?.status ?? '')} onClick={() => void action(async () => { setInternal(await request<Internal>(path + '/internal-audit', {})); setAuditRun(undefined); reload(n => n + 1); })}>Запустить обход</button></div>
+      <p className="linkMeta">Обход точного хоста {project.domain} без платных API. Браузер и внешние данные о производительности не используются.</p>
       {!caps?.verification_enabled && <p>Для запуска нужен включённый локальный краулер.</p>}
+      {auditHistory.length > 0 && <label className="linkField">Запуск<select value={auditRun ?? ''} onChange={event => { setAuditRun(event.target.value ? Number(event.target.value) : undefined); setInternal(undefined); setError(''); }}>
+        <option value="">Последний запуск</option>{auditHistory.map(run => <option key={run.id} value={run.id}>#{run.id} · {new Date(run.created_at).toLocaleString('ru-RU')} · {words[run.status]}</option>)}
+      </select></label>}
+      {!internal && <p role="status">Загрузка запусков…</p>}
+      {internal?.status === 'not_fetched' && <p>Обходов пока нет.</p>}
       {internal && internal.status !== 'not_fetched' && <p role="status">{words[internal.status]}{internal.finished_at && ` · ${new Date(internal.finished_at).toLocaleString('ru-RU')}`}</p>}
-      {internal?.result && <><p>{internal.result.pages.length} HTML страниц · до {internal.result.max_pages} проверок хоста. {internal.result.coverage_complete ? 'Обход наблюдаемого контура завершён.' : 'Покрытие ограничено.'}</p>
-        <Table rows={internal.result.pages} columns={['url', 'depth', 'incoming', 'relative_weight']}/>
+      {internal?.result && <><p>{internal.result.pages.length} HTML страниц · до {internal.result.max_pages} проверок хоста. {internal.result.coverage_complete ? 'Обход наблюдаемого контура завершён.' : 'Покрытие ограничено.'}{internal.result.remaining_known != null && ` Известных URL вне проверенной выборки: ${internal.result.remaining_known}.`}</p>
+        <AuditFindings key={internal.id} report={internal} path={path}/>
+        {!!internal.result.sitemaps?.length && <details><summary>Карты сайта</summary><Table rows={internal.result.sitemaps} columns={['url', 'status', 'state', 'invalid_loc', 'outside_scope']}/></details>}
+        <details><summary>Страницы и глубина клика · {internal.result.pages.length}</summary><Table rows={internal.result.pages} columns={['url', 'depth', 'incoming', 'relative_weight']}/></details>
         {Object.entries({ checked: 'HTTP статусы и перенаправления', outgoing_checks: 'Выборка исходящих URL', edges: 'Рёбра графа', suggestions: 'Куда добавить внутренние ссылки' }).map(([key, label]) => {
           const rows = internal.result![key as 'checked' | 'outgoing_checks' | 'edges' | 'suggestions'];
-          return <details key={key}><summary>{label} · {rows.length}</summary>{rows.length > 0 ? <Table rows={rows.slice(0, 100)} columns={key === 'edges' ? ['source_url', 'target_url', 'anchor_text'] : key === 'suggestions' ? ['source_url', 'target_url', 'reason'] : ['url', 'status', 'state', 'redirect_chain', 'effective_url']}/> : <p>Нет наблюдений.</p>}</details>;
+          return <details key={key}><summary>{label} · {rows.length}</summary>{rows.length > 0 ? <Table rows={rows.slice(0, 100)} columns={key === 'edges' ? ['source_url', 'target_url', 'anchor_text', 'rel', 'location'] : key === 'suggestions' ? ['source_url', 'target_url', 'reason'] : key === 'checked' ? ['url', 'status', 'state', 'reason', 'redirect_chain', 'effective_url', 'content_type', 'canonical', 'robots', 'x_robots'] : ['url', 'status', 'state', 'redirect_chain', 'effective_url']}/> : <p>Нет наблюдений.</p>}</details>;
         })}
         <details><summary>Возможные страницы сироты · {internal.result.orphan_candidates.length}</summary>{value(internal.result.orphan_candidates)}</details>
         <details><summary>Частые внутренние анкоры</summary>{value(internal.result.anchors.map(([anchor, count]) => `${anchor} · ${count}`))}</details>
       </>}
     </section>}
+    {initialTab === 'internal' && <>
+      <AuditLab path={`/projects/${project.id}/lighthouse`} request={request} crawlId={internal?.status === 'done' ? internal.id : undefined}/>
+      <AuditOperations key={internal?.id} path={path + '/internal-audit'} request={request}
+        runId={internal?.status === 'done' ? internal.id : undefined} crawler={!!caps?.verification_enabled}/>
+      <AuditSources path={`/projects/${project.id}/audit-sources`} request={request}/>
+    </>}
   </div>;
 }

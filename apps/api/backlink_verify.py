@@ -4,6 +4,9 @@ import os
 import re
 import socket
 import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
@@ -31,29 +34,42 @@ def public_ip(host, port):
     return results[0]
 
 
-def pinned_get(client, url, max_bytes):
+@contextmanager
+def pinned_stream(client, url):
     url, host = page_url(url)
     parts = urlsplit(url)
     port = 443 if parts.scheme == 'https' else 80
     ip = public_ip(host, port)
     netloc = f'[{ip}]' if ':' in ip else ip
     pinned = urlunsplit((parts.scheme, netloc, parts.path, parts.query, ''))
-    with client.stream('GET', pinned, headers={'Host': host}, extensions={'sni_hostname': host}) as response:
-        headers = {k: response.headers.get(k, '') for k in ('Content-Type', 'Location', 'X-Robots-Tag')}
-        if response.status_code != 200:
-            return response.status_code, headers, b''
-        if response.headers.get('Content-Encoding', 'identity').lower() != 'identity':
-            raise ValueError('unsupported response compression')
-        length = response.headers.get('Content-Length')
-        if length and int(length) > max_bytes:
-            raise ValueError('source document exceeds limit')
-        body = bytearray()
-        until = time.monotonic() + 20
-        for chunk in response.iter_raw():
-            body.extend(chunk)
-            if len(body) > max_bytes or time.monotonic() > until:
-                raise ValueError('source document exceeds byte or time limit')
-        return response.status_code, headers, bytes(body)
+    request = client.build_request('GET', pinned, headers={'Host': host}, extensions={'sni_hostname': host})
+    request.headers.pop('Cookie', None)
+    with_response = client.send(request, auth=None, follow_redirects=False, stream=True)
+    try:
+        yield with_response
+    finally:
+        with_response.close()
+
+
+def bounded_body(response, max_bytes, seconds=20):
+    if response.headers.get('Content-Encoding', 'identity').lower() != 'identity':
+        raise ValueError('unsupported response compression')
+    length = response.headers.get('Content-Length')
+    if length and int(length) > max_bytes:
+        raise ValueError('source document exceeds limit')
+    body = bytearray()
+    until = time.monotonic() + seconds
+    for chunk in response.iter_raw():
+        if len(body) + len(chunk) > max_bytes or time.monotonic() > until:
+            raise ValueError('source document exceeds byte or time limit')
+        body.extend(chunk)
+    return bytes(body)
+
+
+def pinned_get(client, url, max_bytes):
+    with pinned_stream(client, url) as response:
+        headers = {k: response.headers.get(k, '') for k in ('Content-Type', 'Location', 'X-Robots-Tag', 'Retry-After')}
+        return response.status_code, headers, bounded_body(response, max_bytes) if response.status_code == 200 else b''
 
 
 class Anchors(HTMLParser):
@@ -123,8 +139,8 @@ class Anchors(HTMLParser):
             self.pending = None
 
 
-def parse_page(url, text, collect_text=False):
-    parser = Anchors(url, collect_text)
+def parse_page(url, text, collect_text=False, *, parser_type=Anchors):
+    parser = parser_type(url, collect_text)
     parser.feed(text)
     parser.close()
     parser.end_anchor()
@@ -169,9 +185,20 @@ def http_client():
 def decode(data, content_type):
     match = re.search(r'charset\s*=\s*([\w-]{1,32})', content_type, re.I)
     try:
-        return data.decode(match[1] if match else 'utf-8', errors='replace')
-    except LookupError:
-        return data.decode('utf-8', errors='replace')
+        text = data.decode(match[1] if match else 'utf-8', errors='replace')
+    except (LookupError, UnicodeError):
+        text = data.decode('utf-8', errors='replace')
+    # PostgreSQL JSONB cannot store the NUL character.
+    return text.replace('\x00', '\ufffd')
+
+
+def retry_after(value):
+    try:
+        if re.fullmatch(r'[0-9]{1,10}', value):
+            return int(value)
+        return max(0, (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return 30
 
 
 class SafeCrawler:
@@ -189,31 +216,51 @@ class SafeCrawler:
                 return {'url': url, 'chain': chain, 'state': 'redirect_loop'}
             parts = urlsplit(url)
             origin = urlunsplit((parts.scheme, parts.netloc, '', '', ''))
-            if time.monotonic() >= self.until:
-                raise ValueError('crawl time limit')
+            wait = max(0, self.next_at.get(host, 0) - time.monotonic())
+            if time.monotonic() + wait >= self.until:
+                return {'url': url, 'chain': chain, 'state': 'blocked', 'reason': 'crawl_time_limit'}
             new_origin = origin not in self.policies
             if new_origin:
-                code, _, robots = pinned_get(self.client, origin + '/robots.txt', MAX_ROBOTS)
+                time.sleep(wait)
+                code, headers, robots = pinned_get(self.client, origin + '/robots.txt', MAX_ROBOTS)
                 policy = Protego.parse(robots.decode('utf-8-sig', errors='replace')) if code in (200, 404, 410) else None
                 self.policies[origin] = policy
+                if code in (429, 503):
+                    self.next_at[host] = time.monotonic() + retry_after(headers.get('Retry-After', ''))
             else:
                 policy = self.policies[origin]
-            if policy is None or not policy.can_fetch(url, UA):
-                return {'url': url, 'chain': chain, 'state': 'blocked'}
+            if policy is None:
+                return {'url': url, 'chain': chain, 'state': 'blocked', 'reason': 'robots_unavailable'}
+            if not policy.can_fetch(url, UA):
+                return {'url': url, 'chain': chain, 'state': 'blocked', 'reason': 'robots_disallowed'}
             rate = policy.request_rate(UA)
             delay = max(2, policy.crawl_delay(UA) or 0, rate.seconds / max(rate.requests, 1) if rate else 0)
-            wait = max(delay if new_origin else 0, self.next_at.get(host, 0) - time.monotonic())
-            if delay > 20 or time.monotonic() + wait > self.until:
-                return {'url': url, 'chain': chain, 'state': 'blocked'}
+            wait = delay if new_origin else wait
+            if delay > 20 or time.monotonic() + wait >= self.until:
+                return {'url': url, 'chain': chain, 'state': 'blocked', 'reason': 'crawl_time_limit'}
             time.sleep(wait)
-            code, headers, data = pinned_get(self.client, url, max_bytes)
             self.next_at[host] = time.monotonic() + delay
-            if code in (301, 302, 303, 307, 308) and headers['Location']:
+            try:
+                code, headers, data = pinned_get(self.client, url, max_bytes)
+            except (ValueError, OSError, httpx.HTTPError):
+                if not chain:
+                    raise
+                return {'url': url, 'chain': chain, 'state': 'unavailable'}
+            self.next_at[host] = time.monotonic() + max(delay, retry_after(headers.get('Retry-After', '')) if code in (429, 503) else 0)
+            if code in (301, 302, 303, 307, 308):
+                entry = {'url': url, 'chain': chain, 'code': code, 'headers': headers, 'body': data}
+                if not headers['Location'].strip():
+                    return {**entry, 'state': 'redirect_missing_location'}
+                # Validate before the next hop and before any DNS request.
+                try:
+                    target, _ = page_url(urljoin(url, headers['Location'].strip()))
+                except ValueError:
+                    return {**entry, 'state': 'redirect_invalid_location'}
                 chain.append(url)
-                url = urljoin(url, headers['Location'])
+                url = target
                 continue
             return {'url': url, 'chain': chain, 'state': 'fetched', 'code': code, 'headers': headers, 'body': data}
-        return {'url': None, 'chain': chain, 'state': 'redirect_limit'}
+        return {'url': url, 'chain': chain, 'state': 'redirect_limit'}
 
 
 def crawl(url, domain, exact=None):
@@ -280,7 +327,7 @@ def schedule(con):
 
 
 def worker():
-    from internal_link_audit import run_next_audit
+    from internal_link_audit import run_next_audit, schedule_audits
     from main import db, migrate
     if os.getenv('BACKLINK_VERIFY_ENABLED') != 'true':
         return
@@ -293,6 +340,7 @@ def worker():
         lock.commit()
         while True:
             schedule(lock)
+            schedule_audits(lock)
             row = lock.execute('''UPDATE backlink_verifications SET status='running' WHERE id=(SELECT id FROM backlink_verifications q
                 WHERE q.status='queued' AND NOT EXISTS (SELECT 1 FROM backlink_verifications done WHERE done.source_host=q.source_host
                 AND done.source='crawler' AND done.checked_at>now()-interval '30 seconds')

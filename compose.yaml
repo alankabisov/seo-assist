@@ -22,27 +22,37 @@ services:
       retries: 10
   api:
     build: ./apps/api
-    environment: &backend
-      DATABASE_URL: ${DATABASE_URL:-postgresql://kontur:kontur-local@postgres:5432/kontur}
-      PAID_API_ENABLED: ${PAID_API_ENABLED:-false}
-      YANDEX_CLOUD_FOLDER_ID: ${YANDEX_CLOUD_FOLDER_ID:-}
-      YANDEX_SEARCH_API_KEY: ${YANDEX_SEARCH_API_KEY:-}
-      YANDEX_SEARCH_MAX_DAILY_REQUESTS: ${YANDEX_SEARCH_MAX_DAILY_REQUESTS:-0}
-      NLP_LLM_URL: ${NLP_LLM_URL:-}
-      NLP_LLM_MODEL: ${NLP_LLM_MODEL:-}
-      NLP_LLM_TOKEN: ${NLP_LLM_TOKEN:-}
-      BACKLINK_PROVIDER: ${BACKLINK_PROVIDER:-disabled}
-      SE_RANKING_API_KEY: ${SE_RANKING_API_KEY:-}
-      SE_RANKING_API_BASE_URL: ${SE_RANKING_API_BASE_URL:-https://api.seranking.com}
-      SE_RANKING_REQUEST_TIMEOUT: ${SE_RANKING_REQUEST_TIMEOUT:-8}
-      SE_RANKING_MAX_RETRIES: ${SE_RANKING_MAX_RETRIES:-1}
-      BACKLINK_CACHE_TTL: ${BACKLINK_CACHE_TTL:-86400}
-      BACKLINK_RETENTION_DAYS: ${BACKLINK_RETENTION_DAYS:-0}
-      BACKLINK_API_MONTHLY_CREDIT_LIMIT: ${BACKLINK_API_MONTHLY_CREDIT_LIMIT:-0}
-      BACKLINK_PROJECT_MONTHLY_CREDIT_LIMIT: ${BACKLINK_PROJECT_MONTHLY_CREDIT_LIMIT:-${BACKLINK_API_MONTHLY_CREDIT_LIMIT:-0}}
-      BACKLINK_MAX_RECORDS_PER_REQUEST: ${BACKLINK_MAX_RECORDS_PER_REQUEST:-200}
-      BACKLINK_MAX_RECORDS_PER_ANALYSIS: ${BACKLINK_MAX_RECORDS_PER_ANALYSIS:-1000}
-      BACKLINK_VERIFY_ENABLED: ${BACKLINK_VERIFY_ENABLED:-false}
+    environment:
+      <<: &backend
+        DATABASE_URL: ${DATABASE_URL:-postgresql://kontur:kontur-local@postgres:5432/kontur}
+        PAID_API_ENABLED: ${PAID_API_ENABLED:-false}
+        YANDEX_CLOUD_FOLDER_ID: ${YANDEX_CLOUD_FOLDER_ID:-}
+        YANDEX_SEARCH_API_KEY: ${YANDEX_SEARCH_API_KEY:-}
+        YANDEX_SEARCH_MAX_DAILY_REQUESTS: ${YANDEX_SEARCH_MAX_DAILY_REQUESTS:-0}
+        NLP_LLM_URL: ${NLP_LLM_URL:-}
+        NLP_LLM_MODEL: ${NLP_LLM_MODEL:-}
+        NLP_LLM_TOKEN: ${NLP_LLM_TOKEN:-}
+        BACKLINK_PROVIDER: ${BACKLINK_PROVIDER:-disabled}
+        SE_RANKING_API_KEY: ${SE_RANKING_API_KEY:-}
+        SE_RANKING_API_BASE_URL: ${SE_RANKING_API_BASE_URL:-https://api.seranking.com}
+        SE_RANKING_REQUEST_TIMEOUT: ${SE_RANKING_REQUEST_TIMEOUT:-8}
+        SE_RANKING_MAX_RETRIES: ${SE_RANKING_MAX_RETRIES:-1}
+        BACKLINK_CACHE_TTL: ${BACKLINK_CACHE_TTL:-86400}
+        BACKLINK_RETENTION_DAYS: ${BACKLINK_RETENTION_DAYS:-0}
+        BACKLINK_API_MONTHLY_CREDIT_LIMIT: ${BACKLINK_API_MONTHLY_CREDIT_LIMIT:-0}
+        BACKLINK_PROJECT_MONTHLY_CREDIT_LIMIT: ${BACKLINK_PROJECT_MONTHLY_CREDIT_LIMIT:-${BACKLINK_API_MONTHLY_CREDIT_LIMIT:-0}}
+        BACKLINK_MAX_RECORDS_PER_REQUEST: ${BACKLINK_MAX_RECORDS_PER_REQUEST:-200}
+        BACKLINK_MAX_RECORDS_PER_ANALYSIS: ${BACKLINK_MAX_RECORDS_PER_ANALYSIS:-1000}
+        BACKLINK_VERIFY_ENABLED: ${BACKLINK_VERIFY_ENABLED:-false}
+      LIGHTHOUSE_ENABLED: ${LIGHTHOUSE_ENABLED:-false}
+      AUDIT_ENRICHMENT_ENABLED: ${AUDIT_ENRICHMENT_ENABLED:-false}
+      PSI_API_KEY: ${PSI_API_KEY:-}
+      CRUX_API_KEY: ${CRUX_API_KEY:-}
+      GSC_ACCESS_TOKEN: ${GSC_ACCESS_TOKEN:-}
+      GSC_PROPERTY: ${GSC_PROPERTY:-}
+      YANDEX_WEBMASTER_ACCESS_TOKEN: ${YANDEX_WEBMASTER_ACCESS_TOKEN:-}
+      YANDEX_WEBMASTER_USER_ID: ${YANDEX_WEBMASTER_USER_ID:-}
+      YANDEX_WEBMASTER_HOST_ID: ${YANDEX_WEBMASTER_HOST_ID:-}
     depends_on:
       postgres: {condition: service_healthy}
     healthcheck:
@@ -70,5 +80,35 @@ services:
     depends_on:
       api: {condition: service_healthy}
     restart: on-failure
+  lighthouse-browser:
+    build: ./apps/lighthouse
+    profiles: [lighthouse]
+    network_mode: none
+    init: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./apps/lighthouse/chromium-seccomp.json
+    read_only: true
+    cpus: 2
+    mem_limit: 1200m
+    shm_size: 256m
+    pids_limit: 320
+    tmpfs: ['/tmp:rw,nosuid,nodev,size=256m']
+    volumes: [lighthouse-ipc:/ipc]
+    restart: on-failure
+  lighthouse-worker:
+    build: ./apps/api
+    profiles: [lighthouse]
+    command: [python, lighthouse_jobs.py]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://kontur:kontur-local@postgres:5432/kontur}
+      LIGHTHOUSE_ENABLED: ${LIGHTHOUSE_ENABLED:-false}
+    volumes: [lighthouse-ipc:/ipc]
+    depends_on:
+      api: {condition: service_healthy}
+      lighthouse-browser: {condition: service_started}
+    restart: on-failure
 volumes:
   pgdata:
+  lighthouse-ipc:

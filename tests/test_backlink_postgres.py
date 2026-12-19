@@ -1,3 +1,5 @@
+import csv
+import io
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -16,7 +18,7 @@ import main
 from backlink_providers import BacklinkProviderRegistry, MockBacklinkProvider, SERankingProvider
 from backlink_service import work_once
 from backlink_verify import schedule
-from internal_link_audit import run_next_audit
+from internal_link_audit import run_next_audit, schedule_audits
 from providers import SOURCE
 from test_backlinks import SRC, TARGET, VENDOR
 
@@ -95,6 +97,92 @@ class BacklinkDatabaseTests(unittest.TestCase):
             mentions = self.client.get(brand_path).json()
             self.assertEqual(mentions['result']['checked'][0]['source_url'], SRC)
             self.assertEqual(self.client.get(sibling_path + '/mentions').json(), mentions)
+
+    def test_audit_queue_history_project_scope_and_exports(self):
+        main.migrate()
+        def path(domain):
+            return f"/api/v1/projects/{main.create(main.Scope(domain=domain))['id']}/links/internal-audit"
+        own, other = path('audit.example'), path('other.example')
+        with patch.dict(os.environ, {'BACKLINK_VERIFY_ENABLED': 'false'}):
+            self.assertEqual(self.client.post(own, json={}).status_code, 409)
+        job = self.client.post(own, json={})
+        self.assertEqual(job.status_code, 202)
+        run_id = job.json()['id']
+        query = f'?run_id={run_id}'
+        self.assertEqual(self.client.get(own + '/export' + query).status_code, 409)
+        addresses = [(None, None, None, None, ('93.184.216.34', 443))]
+        calls = []
+        def fetch(request):
+            calls.append(request.url.path)
+            body = {'/robots.txt': 'User-agent: *', '/sitemap.xml': '<urlset/>', '/': '<html lang="ru"><body><h1>Page</h1></body></html>'}
+            return httpx.Response(200, headers={'Content-Type': 'text/html'}, stream=httpx.ByteStream(body[request.url.path].encode()))
+        with main.db() as con, patch('backlink_verify.socket.getaddrinfo', return_value=addresses), \
+             patch('backlink_verify.time.sleep'), patch('internal_link_audit.http_client', return_value=httpx.Client(transport=httpx.MockTransport(fetch))):
+            self.assertTrue(run_next_audit(con))
+            self.assertFalse(run_next_audit(con))
+        self.assertEqual(calls, ['/robots.txt', '/', '/sitemap.xml'])
+        saved = self.client.get(own + query).json()
+        self.assertEqual(saved, self.client.get(own).json())
+        self.assertEqual(saved['status'], 'done')
+        self.assertEqual(self.client.get(own + '/history').json()[0]['id'], run_id)
+        self.assertEqual(self.client.get(own + f'/history?before={run_id}').json(), [])
+        self.assertEqual(self.client.get(other + '/history').json(), [])
+        self.assertEqual(self.client.get(other + query).status_code, 404)
+        self.assertEqual(self.client.get(other + '/export' + query).status_code, 404)
+        data = self.client.get(own + '/export' + query)
+        self.assertIn('attachment', data.headers['content-disposition'])
+        self.assertEqual(saved['result'], data.json()['result'])
+        csv_data = self.client.get(own + '/export' + query + '&format=csv')
+        issues = list(csv.DictReader(io.StringIO(csv_data.text)))
+        title_issue = next(row for row in issues if row['rule_id'] == 'ONPAGE.TITLE_MISSING')
+        self.assertEqual((title_issue['status'], title_issue['url']), ('fail', 'https://audit.example/'))
+        self.assertEqual(len(issues), sum(len(r['findings']) for r in saved['result']['technical']['rules']))
+
+    def test_audit_schedule_claims_once_and_compares_completed_runs(self):
+        main.migrate()
+        project = main.create(main.Scope(domain='audit.example'))['id']
+        other = main.create(main.Scope(domain='other.example'))['id']
+        parent = f'/api/v1/projects/{project}/links/internal-audit'
+        sibling = main.create(main.Scope(domain='audit.example', device='mobile'))['id']
+        self.assertEqual(self.client.post(parent + '/schedule', json={'interval_hours': 12}).status_code, 422)
+        self.assertEqual(self.client.post(parent + '/schedule', json={'interval_hours': 48}).json()['interval_hours'], 48)
+        self.assertEqual(self.client.get(f'/api/v1/projects/{sibling}/links/internal-audit/schedule').json()['interval_hours'], 48)
+        with main.db() as con:
+            con.execute('UPDATE site_audit_schedules SET next_due=now()')
+            schedule(con)
+            schedule_audits(con)
+            schedule_audits(con)
+            row = con.execute("SELECT id,status FROM internal_link_audits WHERE project_id=%s", (project,)).fetchall()
+            self.assertEqual(len(row), 1)
+            first_id = row[0]['id']
+            self.assertEqual(row[0]['status'], 'queued')
+            con.execute("UPDATE internal_link_audits SET status='done',finished_at=now(),result='{}' WHERE id=%s", (first_id,))
+            second_id = con.execute("INSERT INTO internal_link_audits(project_id,status,result) VALUES (%s,'done','{}') RETURNING id", (project,)).fetchone()['id']
+        response = self.client.get(parent + f'/compare?run_id={second_id}').json()
+        self.assertEqual((response['baseline_id'], response['comparison']['reason']), (first_id, 'missing_technical_report'))
+        self.assertEqual(self.client.get(f'/api/v1/projects/{other}/links/internal-audit/compare?run_id={second_id}').status_code, 404)
+        self.assertIsNone(self.client.post(parent + '/schedule', json={'interval_hours': None}).json()['next_due'])
+
+    def test_external_evidence_explicit_refresh_cache_and_domain_scope(self):
+        main.migrate()
+        path = lambda domain: f"/api/v1/projects/{main.create(main.Scope(domain=domain))['id']}/audit-sources"
+        own, outside = path('audit.example'), path('outside.example')
+        evidence = {'source': 'crux', 'status': 'done', 'evidence': {'kind': 'field', 'p75': {'inp_ms': 123}}}
+        with patch.dict(os.environ, {'AUDIT_ENRICHMENT_ENABLED': 'false', 'CRUX_API_KEY': 'offline-test'}), \
+             patch('audit_sources_api.collect', return_value=evidence) as collect:
+            self.assertFalse(self.client.get(own).json()['enabled'])
+            self.assertEqual(self.client.post(own, json={'source': 'crux'}).status_code, 409)
+            collect.assert_not_called()
+            with patch.dict(os.environ, {'AUDIT_ENRICHMENT_ENABLED': 'true'}):
+                self.assertEqual(self.client.post(own, json={'source': 'crux', 'url': 'https://outside.example/'}).status_code, 422)
+                self.assertEqual(self.client.post(own, json={'source': 'crux', 'url': 'https://audit.example/?query=test'}).status_code, 422)
+                collect.assert_not_called()
+                row = self.client.post(own, json={'source': 'crux'}).json()
+                self.assertEqual(row['evidence'], evidence)
+                self.assertEqual(self.client.post(own, json={'source': 'crux'}).json(), row)
+                collect.assert_called_once_with('crux', 'https://audit.example/', 'mobile', project_host='audit.example')
+                self.assertEqual(self.client.get(outside).json()['items'], [])
+            self.assertEqual(self.client.get(own).json()['items'], [row])
 
     def test_queue_credit_cache_filter_and_source_switch(self):
         main.migrate()

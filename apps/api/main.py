@@ -15,6 +15,8 @@ from pydantic import BaseModel, Field
 
 from analysis import csv_cell, hostname, normalize, report
 from backlinks import router as backlink_router
+from audit_sources_api import router as audit_sources_router
+from lighthouse_api import router as lighthouse_router
 from providers import DEPTH, LEGACY_DEPTH, SOURCE, limit, live_unavailable
 from search_regions import suggest_regions, with_region_name
 
@@ -44,6 +46,8 @@ async def lifespan(_app):
 
 app = FastAPI(title='SEO Assist API', version='1.0', lifespan=lifespan, docs_url='/api/v1/docs', openapi_url='/api/v1/openapi.json', redoc_url=None)
 app.include_router(backlink_router)
+app.include_router(lighthouse_router)
+app.include_router(audit_sources_router)
 
 
 class Scope(BaseModel):
