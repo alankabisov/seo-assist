@@ -24,6 +24,11 @@ def db():
     return connect()
 
 
+def domain_profiles(con, identifier):
+    return con.execute('''SELECT id,domain,keywords FROM projects WHERE domain=(SELECT domain FROM projects WHERE id=%s)
+        ORDER BY created_at,id''', (identifier,)).fetchall()
+
+
 def utcnow():
     return datetime.now(timezone.utc)
 
@@ -85,10 +90,10 @@ def query_key(query):
 
 class BacklinkRepository:
     @staticmethod
-    def cached(con, project_id, provider, query):
+    def cached(con, profile_ids, provider, query):
         return con.execute('''SELECT result, fetched_at, fetched_at > now() - make_interval(secs => %s) AS fresh
-            FROM link_reports WHERE project_id=%s AND provider=%s AND query_key=%s AND expires_at>now()''',
-                           (ttl(), project_id, provider, query_key(query))).fetchone()
+            FROM link_reports WHERE project_id=ANY(%s) AND provider=%s AND query_key=%s AND expires_at>now()
+            ORDER BY fetched_at DESC,project_id LIMIT 1''', (ttl(), profile_ids, provider, query_key(query))).fetchone()
 
     @staticmethod
     def save(con, job, result):
@@ -105,17 +110,17 @@ class BacklinkRepository:
                         (job['project_id'], job['provider'], job['query_key'], utcnow().date(), days, Jsonb(metrics)))
 
     @staticmethod
-    def history(con, project_id, provider, query):
-        return con.execute('''SELECT day,fetched_at,metrics FROM link_summary_history
-            WHERE project_id=%s AND provider=%s AND query_key=%s AND expires_at>now() ORDER BY day DESC LIMIT 90''',
-                           (project_id, provider, query_key(query))).fetchall()
+    def history(con, profile_ids, provider, query):
+        return con.execute('''SELECT DISTINCT ON (day) day,fetched_at,metrics FROM link_summary_history
+            WHERE project_id=ANY(%s) AND provider=%s AND query_key=%s AND expires_at>now()
+            ORDER BY day DESC,fetched_at DESC,project_id LIMIT 90''', (profile_ids, provider, query_key(query))).fetchall()
 
     @staticmethod
-    def usage(con, project_id):
+    def usage(con, profile_ids):
         row = con.execute('''SELECT coalesce(sum(charged),0) AS accounted,
             coalesce(sum(reserved) FILTER (WHERE charged IS NULL),0) AS held,
-            coalesce(sum(coalesce(charged,reserved)) FILTER (WHERE project_id=%s),0) AS project_spent
-            FROM link_report_jobs WHERE month=%s''', (project_id, month())).fetchone()
+            coalesce(sum(coalesce(charged,reserved)) FILTER (WHERE project_id=ANY(%s)),0) AS project_spent
+            FROM link_report_jobs WHERE month=%s''', (profile_ids, month())).fetchone()
         return {**row, 'monthly_limit': budget(), 'project_limit': project_budget(), 'month': month(),
                 'available': max(0, min(budget() - row['accounted'] - row['held'], project_budget() - row['project_spent']))}
 
@@ -129,38 +134,38 @@ class BacklinkService:
         return provider
 
     @staticmethod
-    def enqueue(con, project_id, query, token, approved_max):
+    def enqueue(con, profile_ids, query, token, approved_max):
         name = provider_name()
         key = query_key(query)
         con.execute('SELECT pg_advisory_xact_lock(45010)')
-        existing = con.execute('SELECT id,status,error,query_key,provider FROM link_report_jobs WHERE project_id=%s AND token=%s',
-                               (project_id, token)).fetchone()
+        existing = con.execute('''SELECT id,status,error,query_key,provider FROM link_report_jobs
+            WHERE project_id=ANY(%s) AND token=%s ORDER BY created_at,id LIMIT 1''', (profile_ids, token)).fetchone()
         if existing:
             if existing['query_key'] != key or existing['provider'] != name:
                 raise ProviderError('token_conflict')
             return {k: existing[k] for k in ('id', 'status', 'error')}
-        if (cached := BacklinkRepository.cached(con, project_id, name, query)) and cached['fresh']:
+        if (cached := BacklinkRepository.cached(con, profile_ids, name, query)) and cached['fresh']:
             return {'id': None, 'status': 'cached', 'error': None}
         pending = con.execute('''SELECT id,project_id,status FROM link_report_jobs WHERE provider=%s AND query_key=%s
             AND status IN ('queued','running')''', (name, key)).fetchone()
         if pending:
-            if pending['project_id'] != project_id:
+            if pending['project_id'] not in profile_ids:
                 raise ProviderError('busy')
             return {'id': pending['id'], 'status': pending['status'], 'error': None}
         provider = BacklinkService.provider(query)
         estimate = provider.estimate(query)
         if approved_max < estimate:
             raise ProviderError('approval')
-        if estimate > BacklinkRepository.usage(con, project_id)['available']:
+        if estimate > BacklinkRepository.usage(con, profile_ids)['available']:
             raise ProviderError('budget')
         loads = con.execute('''SELECT count(*) FILTER (WHERE status IN ('queued','running')) AS pending,
-            count(*) FILTER (WHERE project_id=%s) AS recent FROM link_report_jobs
-            WHERE status IN ('queued','running') OR created_at>now()-interval '1 minute' ''', (project_id,)).fetchone()
+            count(*) FILTER (WHERE project_id=ANY(%s)) AS recent FROM link_report_jobs
+            WHERE status IN ('queued','running') OR created_at>now()-interval '1 minute' ''', (profile_ids,)).fetchone()
         if loads['pending'] >= 20 or loads['recent'] >= 10:
             raise ProviderError('busy')
         return con.execute('''INSERT INTO link_report_jobs(id,project_id,token,provider,query_key,query,month,reserved)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id,status,error''',
-                           (uuid4(), project_id, token, provider.name, key, Jsonb(asdict(query)), month(), estimate)).fetchone()
+                           (uuid4(), profile_ids[0], token, provider.name, key, Jsonb(asdict(query)), month(), estimate)).fetchone()
 
 
 def work_once():
@@ -192,7 +197,7 @@ def work_once():
             if provider_name() != job['provider']:
                 raise ProviderError('provider_disabled')
             slot.execute('SELECT pg_advisory_xact_lock(45010)')
-            usage = BacklinkRepository.usage(slot, job['project_id'])
+            usage = BacklinkRepository.usage(slot, [profile['id'] for profile in domain_profiles(slot, job['project_id'])])
             if (usage['project_spent'] > usage['project_limit'] or usage['accounted'] + usage['held'] > usage['monthly_limit']):
                 raise ProviderError('budget')
             slot.execute('UPDATE link_report_jobs SET attempts=attempts+1,last_attempt_at=clock_timestamp() WHERE id=%s', (job['id'],))

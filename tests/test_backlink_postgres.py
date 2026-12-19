@@ -61,10 +61,16 @@ class BacklinkDatabaseTests(unittest.TestCase):
         added = self.client.post(path + '/monitors', json={'source_url': SRC, 'target_url': TARGET, 'interval_hours': 24})
         self.assertEqual(added.status_code, 202)
         self.assertEqual(self.client.post(path + '/monitors', json={'source_url': SRC, 'target_url': 'https://other.ru/'}).status_code, 422)
-        other = str(main.create(main.Scope(domain='example.ru', device='mobile'))['id'])
-        other_history = self.client.get(f'/api/v1/projects/{other}/links/monitors').json()['items']
-        self.assertEqual([row['id'] for row in other_history], [preserved])  # historical domain-scoped imports remain visible locally
-        self.assertEqual(self.client.post(path + '/internal-audit', json={}).status_code, 202)
+        sibling = main.create(main.Scope(domain='example.ru', device='mobile'))['id']
+        sibling_path = f'/api/v1/projects/{sibling}/links'
+        sibling_history = self.client.get(sibling_path + '/monitors').json()['items']
+        self.assertEqual([row['monitor_id'] for row in sibling_history], [added.json()['id'], None])
+        self.assertEqual(sibling_history[-1]['id'], preserved)
+        updated = self.client.post(sibling_path + '/monitors', json={'source_url': SRC, 'target_url': TARGET, 'interval_hours': 48})
+        self.assertEqual(updated.json()['id'], added.json()['id'])
+        audit_job = self.client.post(path + '/internal-audit', json={})
+        self.assertEqual(audit_job.status_code, 202)
+        self.assertEqual(self.client.post(sibling_path + '/internal-audit', json={}).json()['id'], audit_job.json()['id'])
         brand_path = path + '/mentions'
         self.assertEqual(self.client.post(brand_path, json={'brand': 'SEO Assist'}).status_code, 202)
         with main.db() as con:
@@ -74,7 +80,7 @@ class BacklinkDatabaseTests(unittest.TestCase):
                 identifier = uuid4()
                 con.execute('''INSERT INTO jobs(id,project_id,mode,status,requests,keywords,token,source)
                     VALUES (%s,%s,%s,'done',1,'[]',%s,%s)''',
-                            (identifier, project[1:], 'live' if source == SOURCE else 'demo', uuid4(), source))
+                            (identifier, sibling, 'live' if source == SOURCE else 'demo', uuid4(), source))
                 con.execute('INSERT INTO snapshots(job_id,keyword,results) VALUES (%s,%s,%s)',
                             (identifier, 'SEO Assist отзывы', Jsonb([{'url': url}])))
             con.execute("UPDATE link_monitors SET next_due=now()-interval '1 second' WHERE id=%s", (added.json()['id'],))
@@ -86,8 +92,9 @@ class BacklinkDatabaseTests(unittest.TestCase):
                 self.assertTrue(run_next_audit(con))
                 self.assertTrue(run_next_audit(con))
                 self.assertEqual([row['source_url'] for row in verify.call_args[0][0]], [SRC])
-            self.assertEqual(self.client.get(brand_path).json()['result']['checked'][0]['source_url'], SRC)
-            self.assertEqual(self.client.get(f'/api/v1/projects/{other}/links/mentions').json()['status'], 'not_fetched')
+            mentions = self.client.get(brand_path).json()
+            self.assertEqual(mentions['result']['checked'][0]['source_url'], SRC)
+            self.assertEqual(self.client.get(sibling_path + '/mentions').json(), mentions)
 
     def test_queue_credit_cache_filter_and_source_switch(self):
         main.migrate()
@@ -115,6 +122,10 @@ class BacklinkDatabaseTests(unittest.TestCase):
             job_id = responses[index].json()['id']
             self.assertEqual(self.client.get(outsider + '/jobs/' + job_id).status_code, 404)
             self.assertEqual(self.client.post(outsider + '/refresh', json={**payload, 'token': str(uuid4()), 'target': names[index]}).status_code, 429)
+            sibling_id = main.create(main.Scope(domain=names[index], device='mobile'))['id']
+            sibling = f'/api/v1/projects/{sibling_id}/links'
+            self.assertEqual(self.client.get(sibling + '/jobs/' + job_id).json()['id'], job_id)
+            self.assertEqual(self.client.post(sibling + '/refresh', json={**payload, 'token': str(uuid4())}).json()['id'], job_id)
             self.assertTrue(work_once())
             self.assertEqual(len(calls), 1)
             self.assertEqual(self.client.get(path + '/jobs/' + job_id).json()['charged'], 2)
@@ -124,9 +135,13 @@ class BacklinkDatabaseTests(unittest.TestCase):
             self.assertEqual(nofollow['filtered'], 1)
             self.assertIn(b"'=example", self.client.get(path + '/report?report=backlinks&records=3&format=csv').content)
             self.assertEqual(self.client.get(outsider + f'/report?report=backlinks&records=3&target={names[index]}').json()['status'], 'not_fetched')
-            self.assertEqual(self.client.post(path + '/refresh', json={**payload, 'token': str(uuid4())}).json()['status'], 'cached')
-            self.assertEqual(self.client.get(path + '/capabilities').json()['usage']['available'], 1)
-            self.assertEqual(self.client.post(path + '/refresh', json={**payload, 'token': str(uuid4()), 'target': 'other.ru'}).status_code, 409)
+            self.assertEqual(self.client.post(sibling + '/refresh', json={**payload, 'token': str(uuid4())}).json()['status'], 'cached')
+            self.assertEqual(self.client.get(sibling + '/capabilities').json()['usage']['available'], 1)
+            self.assertEqual(self.client.post(sibling + '/refresh', json={**payload, 'token': str(uuid4()), 'target': 'other.ru'}).status_code, 409)
+            with main.db() as con:
+                # Older versions stored reports on whichever search profile was active.
+                con.execute('UPDATE link_reports SET project_id=%s', (sibling_id,))
+            self.assertEqual(self.client.get(path + '/report?report=backlinks&records=3&limit=1').json(), result)
             token = str(uuid4())
             next_job = self.client.post(outsider + '/refresh', json={**payload, 'token': token}).json()['id']
             self.assertEqual(self.client.post(outsider + '/refresh', json={**payload, 'token': token}).json()['id'], next_job)

@@ -41,7 +41,7 @@ function profileName(project: Project) {
   return `${engineName(project.engine)} · ${region} · ${project.device === 'mobile' ? 'Мобильные' : 'Компьютеры'}`;
 }
 
-function ProjectPicker({ project, projects, onSelect, disabled }: { project: Project; projects: Project[]; onSelect: (project: Project) => void; disabled: boolean }) {
+function ProjectPicker({ project, projects, onSelect, disabled, domainOnly = false }: { project: Project; projects: Project[]; onSelect: (project: Project) => void; disabled: boolean; domainOnly?: boolean }) {
   const domains = Array.from(new Set(projects.map(item => item.domain))).sort();
   const profiles = projects.filter(item => item.domain === project.domain);
   return <div className="projectFields">
@@ -49,10 +49,10 @@ function ProjectPicker({ project, projects, onSelect, disabled }: { project: Pro
       const next = projects.find(item => item.domain === event.target.value);
       if (next) onSelect(next);
     }}>{domains.map(domain => <option key={domain}>{domain}</option>)}</select></label>
-    <label className="linkField">Профиль поиска<select disabled={disabled} value={project.id} onChange={event => {
+    {!domainOnly && <label className="linkField">Профиль поиска<select disabled={disabled} value={project.id} onChange={event => {
       const next = profiles.find(item => item.id === event.target.value);
       if (next) onSelect(next);
-    }}>{profiles.map(item => <option value={item.id} key={item.id}>{profileName(item)}</option>)}</select></label>
+    }}>{profiles.map(item => <option value={item.id} key={item.id}>{profileName(item)}</option>)}</select></label>}
   </div>;
 }
 
@@ -229,8 +229,8 @@ export default function Page() {
           <div className="pageTitle"><span className="tile purple"><current.Icon size={21}/></span><div><h1>{current.title}</h1><p>{plannedItem?.text ?? (section === 'projects' ? 'Выберите домен и профиль поиска, чтобы настроить запросы и проверить позиции.' : section === 'competitors' ? 'Пересечение доменов по одному набору поисковых наблюдений.' : section === 'links' ? 'Изучайте ссылки, сравнивайте наблюдаемые профили и проверяйте страницы доноров.' : section === 'audit' ? 'Проверьте связи между страницами, редиректы и покрытие внутренней перелинковки.' : section === 'integrations' ? 'Статус источников и ограничения локальной среды.' : section === 'settings' ? 'Настройки рабочего пространства и ограничения сбора.' : 'Наблюдения в рамках выбранного проекта и контекста поиска.')}</p></div></div>
           {error && !plannedItem && <div className="error" role="alert">{error}<button className="iconButton" aria-label="Скрыть сообщение" onClick={() => setError('')}><X size={17}/></button></div>}
           {(section === 'links' || section === 'audit') && (project ? <>
-            <div className="panel projectScope"><ProjectPicker {...{ project, projects }} onSelect={selectProject} disabled={pending}/></div>
-            <Backlinks key={project.id + section} project={project} request={api} initialTab={section === 'audit' ? 'internal' : 'overview'}/>
+            <div className="panel projectScope"><ProjectPicker {...{ project, projects }} onSelect={selectProject} disabled={pending} domainOnly/></div>
+            <Backlinks key={`${project.domain}:${section}`} project={project} request={api} initialTab={section === 'audit' ? 'internal' : 'overview'}/>
           </> : projectsLoading ? <div className="skeleton" role="status" aria-label="Загрузка проектов"/> : <section className="panel empty"><h2>Выберите сайт для анализа</h2><p>Сохраните проект, чтобы собирать и сравнивать ссылочные отчёты.</p><button className="primary" onClick={() => openProject()}>Создать проект</button></section>)}
           {plannedItem ? <section className="panel empty"><span className="tile purple"><current.Icon size={23}/></span><h2>{plannedItem.source}</h2><p>{plannedItem.detail}</p><button className="secondary" onClick={() => go('integrations')}>Статус интеграций <ArrowRight size={17}/></button></section> : null}
           {section === 'integrations' && <div className="integrationList">{[['Yandex Search API', integration ? integration.yandex_search ? 'Настроен' : 'Недоступен' : 'Статус неизвестен', integration?.yandex_search_reason ?? 'Официальная выдача API по выбранным фразам. Не является копией выдачи Яндекса в браузере.'], ['Позиции конкурентов Google', 'Недоступны', integration?.google_competitor_reason ?? 'GSC показывает только данные сайтов, доступных владельцу.'], ['Wordstat', 'Не реализован', 'История спроса и расширение семантики.'], ['SE Ranking Data API', 'Ссылки', 'Проверить настройки и бюджет можно в разделе ссылок.'], ['OpenAI / Yandex AI Studio', 'Не реализованы', 'Панель запросов и наблюдения на поверхности API.']].map(([title, status, text]) => <section className="panel integration" key={title}><div><h2>{title}</h2><p>{text}</p></div><span className="miniBadge">{status}</span></section>)}</div>}

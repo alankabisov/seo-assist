@@ -140,13 +140,13 @@ def run_audit(domain):
 def run_next_audit(con):
     row = con.execute('''UPDATE internal_link_audits a SET status='running' FROM projects p WHERE p.id=a.project_id AND a.id=(
         SELECT id FROM internal_link_audits WHERE status='queued' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)
-        RETURNING a.id,a.project_id,a.kind,a.brand,p.domain''').fetchone()
+        RETURNING a.id,a.kind,a.brand,p.domain''').fetchone()
     if not row:
         con.commit()
         return False
     if row['kind'] == 'mentions':
         from brand_mentions import saved_candidates, verify_mentions
-        candidates = saved_candidates(con, row['project_id'], row['domain'], row['brand'])
+        candidates = saved_candidates(con, row['domain'], row['brand'])
         con.commit()
         result = verify_mentions(candidates, row['domain'], row['brand'])
     else:

@@ -17,7 +17,7 @@ from psycopg.types.json import Jsonb
 from analysis import csv_cell
 from backlink_analytics import STAGES, anchor_class, audit, gap
 from backlink_providers import REPORTS, Mode, ProviderError, setting
-from backlink_service import BacklinkRepository, BacklinkService, current_provider, db, make_query, provider_name
+from backlink_service import BacklinkRepository, BacklinkService, current_provider, db, domain_profiles, make_query, provider_name
 from backlink_targets import domain_parts, page_url, query_name
 
 router = APIRouter(prefix='/api/v1', tags=['backlinks'])
@@ -41,10 +41,16 @@ ERRORS = {
 
 
 def project(con, identifier):
-    row = con.execute('SELECT id,domain,keywords FROM projects WHERE id=%s', (identifier,)).fetchone()
-    if not row:
+    profiles = domain_profiles(con, identifier)
+    if not profiles:
         raise HTTPException(404, 'Проект не найден')
-    return row
+    return {'id': profiles[0]['id'], 'domain': profiles[0]['domain'], 'ids': [row['id'] for row in profiles],
+            'keywords': list(dict.fromkeys(key for row in profiles for key in row['keywords']))}
+
+
+def domain_stages(con, item, target):
+    return {row['donor']: row['stage'] for row in con.execute('''SELECT DISTINCT ON (donor) donor,stage FROM link_opportunity_stages
+        WHERE project_id=ANY(%s) AND target=%s ORDER BY donor,updated_at DESC,project_id''', (item['ids'], target))}
 
 
 def error(exc):
@@ -68,8 +74,8 @@ def capabilities(identifier: UUID):
             reports = current_provider().get_capabilities()
         except ProviderError as exc:
             reason = ERRORS[exc.code]
-        balance = BacklinkRepository.cached(con, identifier, name, make_query('balance', item['domain'], 'domain'))
-        return {'provider': name, 'reason': reason, 'reports': reports, 'usage': BacklinkRepository.usage(con, identifier),
+        balance = BacklinkRepository.cached(con, item['ids'], name, make_query('balance', item['domain'], 'domain'))
+        return {'provider': name, 'reason': reason, 'reports': reports, 'usage': BacklinkRepository.usage(con, item['ids']),
                 'provider_balance': ({'fetched_at': balance['fetched_at'], **balance['result']['items'][0]} if balance else None),
                 'verification_enabled': verification_enabled(),
                 'unlinked_mentions': 'Проверяются только страницы из сохранённых отчётов Yandex Search API по запросам с брендом. Новые платные поиски не запускаются.',
@@ -98,14 +104,15 @@ def input_query(item, data):
 @router.post(ROOT + '/estimate')
 def estimate(identifier: UUID, data: ReportInput):
     with db() as con:
-        query = input_query(project(con, identifier), data)
+        item = project(con, identifier)
+        query = input_query(item, data)
         try:
             provider = BacklinkService.provider(query)
         except ProviderError as exc:
             raise error(exc) from None
-        cached = BacklinkRepository.cached(con, identifier, provider.name, query)
+        cached = BacklinkRepository.cached(con, item['ids'], provider.name, query)
         return {'max_credits': 0 if cached and cached['fresh'] else provider.estimate(query),
-                'usage': BacklinkRepository.usage(con, identifier), 'target': query.target, 'mode': query.mode, 'report': query.report,
+                'usage': BacklinkRepository.usage(con, item['ids']), 'target': query.target, 'mode': query.mode, 'report': query.report,
                 'records': query.limit, 'start': query.start, 'end': query.end,
                 'cache_hit': bool(cached and cached['fresh'])}
 
@@ -115,9 +122,10 @@ def refresh(identifier: UUID, data: Refresh):
     if not data.approved:
         raise error(ProviderError('approval'))
     with db() as con:
-        query = input_query(project(con, identifier), data)
+        item = project(con, identifier)
+        query = input_query(item, data)
         try:
-            return BacklinkService.enqueue(con, identifier, query, data.token, data.max_credits)
+            return BacklinkService.enqueue(con, item['ids'], query, data.token, data.max_credits)
         except ProviderError as exc:
             raise error(exc) from None
 
@@ -125,8 +133,9 @@ def refresh(identifier: UUID, data: Refresh):
 @router.get(ROOT + '/jobs/{job_id}')
 def job(identifier: UUID, job_id: UUID):
     with db() as con:
+        item = project(con, identifier)
         row = con.execute('''SELECT id,status,error,created_at,finished_at,attempts,charged FROM link_report_jobs
-            WHERE project_id=%s AND id=%s''', (identifier, job_id)).fetchone()
+            WHERE project_id=ANY(%s) AND id=%s''', (item['ids'], job_id)).fetchone()
         if not row:
             raise HTTPException(404, 'Задание не найдено')
         return {**row, 'message': ERRORS.get(row['error'])}
@@ -159,8 +168,8 @@ def report(identifier: UUID, report: Report = 'summary', target: Annotated[str, 
         item = project(con, identifier)
         query = query_for(item, report, target, mode, records, start, end)
         name = provider_name()
-        cached = BacklinkRepository.cached(con, identifier, name, query)
-        history = BacklinkRepository.history(con, identifier, name, query) if report == 'summary' else []
+        cached = BacklinkRepository.cached(con, item['ids'], name, query)
+        history = BacklinkRepository.history(con, item['ids'], name, query) if report == 'summary' else []
     meta = {'target': query.target, 'mode': mode, 'provider': name, 'report': report, 'requested': query.limit, 'start': query.start, 'end': query.end}
     if not cached:
         if format == 'csv':
@@ -174,7 +183,7 @@ def report(identifier: UUID, report: Report = 'summary', target: Annotated[str, 
     if report in ('backlinks', 'raw', 'changes'):
         all_rows = [{**row, 'id': hashlib.sha256(json.dumps([row.get(k) for k in (
             'source_url','target_url','anchor_text','link_type','status','is_nofollow')] + [row['metadata'].get('event_at')]).encode()).hexdigest(),
-                     'project_id': identifier, 'provider': name, 'fetched_at': cached['fetched_at']} for row in all_rows]
+                     'project_id': item['id'], 'provider': name, 'fetched_at': cached['fetched_at']} for row in all_rows]
     if review and report in ('backlinks', 'raw', 'changes'):
         all_rows = audit(all_rows, query.target, item['keywords'])
     rows = [row for row in all_rows if matches(row, q.casefold(), follow, authority, state, target_url, found_since.isoformat() if found_since else None)]
@@ -224,8 +233,8 @@ def compare(identifier: UUID, data: Comparison):
         profiles = {}
         total_rows = 0
         for request in [own, *others]:
-            cached = BacklinkRepository.cached(con, identifier, name, request)
-            summary = BacklinkRepository.cached(con, identifier, name, make_query('summary', request.target, 'domain'))
+            cached = BacklinkRepository.cached(con, item['ids'], name, request)
+            summary = BacklinkRepository.cached(con, item['ids'], name, make_query('summary', request.target, 'domain'))
             rows = cached['result']['items'] if cached else []
             unique = len({row['domain'] for row in rows})
             total_rows += len(rows)
@@ -238,8 +247,7 @@ def compare(identifier: UUID, data: Comparison):
             profiles[request.target] = {'rows': rows, 'complete': complete, 'loaded': unique, 'total': reported_total,
                                         'fetched_at': cached['fetched_at'] if cached else None}
         result = gap(profiles)
-        stages = {row['donor']: row['stage'] for row in con.execute('''SELECT donor,stage FROM link_opportunity_stages
-            WHERE project_id=%s AND target=%s''', (identifier, own.target))}
+        stages = domain_stages(con, item, own.target)
     items = [row for row in result['items'] if not data.opportunities or row['shared'] is not True]
     return {**result, 'provider': name, 'total': len(items), 'items': [{**row, 'stage': stages.get(row['domain'], 'discovered')}
                                                                     for row in items[data.offset:data.offset + 50]]}
@@ -262,7 +270,7 @@ def save_stage(identifier: UUID, data: Stage):
             raise HTTPException(422, 'Укажите домен донора') from None
         con.execute('''INSERT INTO link_opportunity_stages(project_id,target,donor,stage) VALUES (%s,%s,%s,%s)
             ON CONFLICT (project_id,target,donor) DO UPDATE SET stage=excluded.stage,updated_at=now()''',
-                    (identifier, target, donor, data.stage))
+                    (item['id'], target, donor, data.stage))
         return {'stage': data.stage}
 
 
@@ -291,18 +299,20 @@ def monitor(identifier: UUID, data: Monitor):
         if domain_parts(target_host)[0] != domain or domain_parts(host)[0] == domain:
             raise HTTPException(422, 'Страница назначения должна относиться к проекту, донор должен быть внешним')
         con.execute('SELECT pg_advisory_xact_lock(45005)')
-        existing = con.execute('SELECT id FROM link_monitors WHERE project_id=%s AND source_url=%s AND target_url=%s',
-                               (identifier, source, target)).fetchone()
+        existing = con.execute('''SELECT id,project_id FROM link_monitors WHERE project_id=ANY(%s) AND source_url=%s AND target_url=%s
+            ORDER BY id LIMIT 1''', (item['ids'], source, target)).fetchone()
         limits = con.execute('''SELECT count(*) FILTER (WHERE status IN ('queued','running')) AS pending,
             count(*) FILTER (WHERE queued_at>now()-interval '1 hour') AS recent FROM backlink_verifications
             WHERE source='crawler' AND (queued_at>now()-interval '1 hour' OR status IN ('queued','running'))''').fetchone()
-        count = con.execute('SELECT count(*) AS n FROM link_monitors WHERE project_id=%s', (identifier,)).fetchone()['n']
+        count = con.execute('SELECT count(DISTINCT (source_url,target_url)) AS n FROM link_monitors WHERE project_id=ANY(%s)',
+                            (item['ids'],)).fetchone()['n']
         if limits['pending'] >= 30 or limits['recent'] >= 60 or (not existing and count >= 100):
             raise HTTPException(429, 'Достигнут лимит мониторинга URL')
         row = con.execute('''INSERT INTO link_monitors(project_id,source_url,source_host,target_url,interval_hours,next_due)
             VALUES (%s,%s,%s,%s,%s,now()+make_interval(hours=>%s))
             ON CONFLICT (project_id,source_url,target_url) DO UPDATE SET interval_hours=excluded.interval_hours,next_due=excluded.next_due
-            RETURNING id''', (identifier, source, host, target, data.interval_hours, data.interval_hours)).fetchone()
+            RETURNING id''', (existing['project_id'] if existing else item['id'], source, host, target,
+                              data.interval_hours, data.interval_hours)).fetchone()
         con.execute('''INSERT INTO backlink_verifications(domain,source_url,source_host,monitor_id)
             SELECT %s,%s,%s,%s WHERE NOT EXISTS (SELECT 1 FROM backlink_verifications WHERE monitor_id=%s AND queued_at>now()-interval '10 minutes')
             ON CONFLICT DO NOTHING''', (domain, source, host, row['id'], row['id']))
@@ -317,8 +327,8 @@ def monitors(identifier: UUID, before: Annotated[int | None, Query(ge=1)] = None
         rows = con.execute('''SELECT v.id,v.source_url,v.http_status,v.source,v.status,v.error,v.queued_at,v.checked_at,v.observed_at,
             v.evidence,v.events,v.crawl_details,m.id AS monitor_id,m.target_url,m.interval_hours,m.next_due FROM backlink_verifications v
             LEFT JOIN link_monitors m ON v.monitor_id=m.id
-            WHERE (m.project_id=%s OR (v.monitor_id IS NULL AND v.domain=%s)) AND (%s::bigint IS NULL OR v.id<%s)
-            ORDER BY v.id DESC LIMIT 26''', (identifier, domain, before, before)).fetchall()
+            WHERE (m.project_id=ANY(%s) OR (v.monitor_id IS NULL AND v.domain=%s)) AND (%s::bigint IS NULL OR v.id<%s)
+            ORDER BY v.id DESC LIMIT 26''', (item['ids'], domain, before, before)).fetchall()
         return {'items': rows[:25], 'next_cursor': rows[24]['id'] if len(rows) > 25 else None}
 
 
@@ -326,10 +336,10 @@ def enqueue_crawl(identifier, kind, brand=None):
     if not verification_enabled():
         raise HTTPException(409, 'Локальный краулер выключен')
     with db() as con:
-        project(con, identifier)
+        item = project(con, identifier)
         con.execute('SELECT pg_advisory_xact_lock(45005)')
-        previous = con.execute('''SELECT id,status,brand FROM internal_link_audits WHERE project_id=%s AND kind=%s
-            AND (status IN ('queued','running') OR created_at>now()-interval '1 hour') ORDER BY id DESC LIMIT 1''', (identifier, kind)).fetchone()
+        previous = con.execute('''SELECT id,status,brand FROM internal_link_audits WHERE project_id=ANY(%s) AND kind=%s
+            AND (status IN ('queued','running') OR created_at>now()-interval '1 hour') ORDER BY id DESC LIMIT 1''', (item['ids'], kind)).fetchone()
         if previous:
             if previous['brand'] != brand:
                 raise HTTPException(429, 'Предыдущий обход выполняется или был запущен менее часа назад')
@@ -337,14 +347,14 @@ def enqueue_crawl(identifier, kind, brand=None):
         if con.execute("SELECT count(*) AS n FROM internal_link_audits WHERE status IN ('queued','running') OR created_at>now()-interval '1 hour'").fetchone()['n'] >= 10:
             raise HTTPException(429, 'Достигнут лимит обходов')
         return con.execute('INSERT INTO internal_link_audits(project_id,kind,brand) VALUES (%s,%s,%s) RETURNING id,status',
-                           (identifier, kind, brand)).fetchone()
+                           (item['id'], kind, brand)).fetchone()
 
 
 def latest_crawl(identifier, kind):
     with db() as con:
-        project(con, identifier)
+        item = project(con, identifier)
         return con.execute('''SELECT id,status,created_at,finished_at,result FROM internal_link_audits
-            WHERE project_id=%s AND kind=%s ORDER BY id DESC LIMIT 1''', (identifier, kind)).fetchone() or {'status': 'not_fetched'}
+            WHERE project_id=ANY(%s) AND kind=%s ORDER BY id DESC LIMIT 1''', (item['ids'], kind)).fetchone() or {'status': 'not_fetched'}
 
 
 @router.post(ROOT + '/internal-audit', status_code=202)
@@ -374,8 +384,7 @@ def last_mentions(identifier: UUID):
     with db() as con:
         item = project(con, identifier)
         own = query_name(item['domain'], 'domain')
-        stages = {row['donor']: row['stage'] for row in con.execute('''SELECT donor,stage FROM link_opportunity_stages
-            WHERE project_id=%s AND target=%s''', (identifier, own))}
+        stages = domain_stages(con, item, own)
     report = latest_crawl(identifier, 'mentions')
     if report.get('result'):
         for row in report['result']['checked']:

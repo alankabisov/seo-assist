@@ -12,11 +12,11 @@ def brand_pattern(brand):
     return re.compile(r'(?<!\w)' + r'\s+'.join(re.escape(word) for word in brand.split()) + r'(?!\w)', re.IGNORECASE)
 
 
-def saved_candidates(con, project_id, domain, brand):
+def saved_candidates(con, domain, brand):
     pattern = brand_pattern(brand)
     rows = con.execute('''SELECT s.keyword,s.results,s.observed_at FROM snapshots s JOIN jobs j ON j.id=s.job_id
-        WHERE j.project_id=%s AND j.source=%s AND j.status='done' AND s.error IS NULL
-        AND strpos(lower(s.keyword), lower(%s))>0 ORDER BY s.observed_at DESC LIMIT 20''', (project_id, SOURCE, brand)).fetchall()
+        JOIN projects p ON p.id=j.project_id WHERE p.domain=%s AND j.source=%s AND j.status='done' AND s.error IS NULL
+        AND strpos(lower(s.keyword), lower(%s))>0 ORDER BY s.observed_at DESC LIMIT 20''', (domain, SOURCE, brand)).fetchall()
     target = query_name(domain, 'domain')
     candidates = {}
     for row in rows:

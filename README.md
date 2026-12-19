@@ -61,7 +61,7 @@ The search for a better workflow became a product of its own. **SEO Assist is bu
 | **Competitor discovery** | Identify domains competing for the same tracked keywords and compare observed search visibility. |
 | **Keyword Gap** | Discover observed gaps between your domain and competitors across tracked queries. |
 | **Search profiles** | Maintain separate keyword sets and ranking histories by search engine, region, and device. |
-| **Backlink analytics** | Collect and review project-scoped backlink reports through SE Ranking Data API, with separate live HTML verification. |
+| **Backlink analytics** | Collect and review domain-scoped backlink reports through SE Ranking Data API, with separate live HTML verification. |
 | **Cost-aware collection** | Review request or credit estimates before paid jobs enter the queue. Reopen saved backlink reports without triggering new collection. |
 | **Your data, your history** | Keep project history locally, distinguish data sources, revisit past runs, and export rank reports. |
 
@@ -112,6 +112,8 @@ WEB_PORT=3001 make up
 
 Database migrations run automatically when the API starts. To run them manually, use `make migrate`.
 
+The default Docker Compose project name is `seo-assist`. If an earlier installation used a different name, keep its `COMPOSE_PROJECT_NAME` until you have backed up and restored its PostgreSQL data into the new stack. Renaming a Compose project does not move its volumes.
+
 To stop the application while preserving its data:
 
 ```bash
@@ -149,7 +151,7 @@ cp .env.example .env
 
 Configure `YANDEX_CLOUD_FOLDER_ID` and `YANDEX_SEARCH_API_KEY` locally. Keep `PAID_API_ENABLED` and `YANDEX_SEARCH_MAX_DAILY_REQUESTS` disabled until the provider's pricing, data rights, and expected spend have been reviewed.
 
-Each project can have independent search profiles. Adding the same profile again opens it and adds only new keywords.
+Each domain can have independent search profiles for rankings, keywords, search competitors, and ranking reports. Adding the same profile again opens it and adds only new keywords.
 
 <details>
 <summary>What live ranking data means and how requests are controlled</summary>
@@ -166,7 +168,9 @@ Each project can have independent search profiles. Adding the same profile again
 
 ### Backlink analytics
 
-Backlink reports are stored per project and collected asynchronously through the SE Ranking Data API after approval of the estimated credit usage. Viewing a saved report reads existing data rather than issuing new paid requests.
+Links and Site Audit are scoped to the domain, not to a search profile. Reports, monitoring, audits, and credit limits are shared across that domain's profiles. Brand mention checks use saved live search observations from those profiles without buying searches.
+
+Backlink reports are collected asynchronously through the SE Ranking Data API after approval of the estimated credit usage. Viewing a saved report reads existing data rather than issuing new paid requests.
 
 Live HTML checks are stored separately from provider data. Both paid backlink collection and crawling are disabled by default.
 
@@ -230,7 +234,7 @@ Run `make smoke` only against a disposable instance. It creates test profiles an
 
 ## Project status
 
-SEO Assist is an evolving local-first product. Rank tracking, competitor analysis, Keyword Gap, and project-scoped backlink reporting are the current focus.
+SEO Assist is an evolving local-first product. Rank tracking, competitor analysis, Keyword Gap, and domain-scoped backlink reporting are the current focus.
 
 Paid Yandex live execution remains unvalidated. Wordstat, site-owner OAuth, GEO (generative engine optimization), a comprehensive technical SEO audit, and SaaS authentication are not implemented yet.
 

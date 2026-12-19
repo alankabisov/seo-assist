@@ -140,11 +140,12 @@ export default function Backlinks({ project, request, initialTab = 'overview' }:
   const [submittedRivals, setSubmittedRivals] = useState<string[]>([]);
 
   const pending = job?.status === 'queued' || job?.status === 'running';
-  const configKey = `links-filters:${project.id}`;
+  const configKey = `links-filters:domain:${project.domain}`;
+  const oldConfigKey = `links-filters:${project.id}`;
   useEffect(() => {
-    try { setFilters({ ...defaults, ...JSON.parse(localStorage.getItem(configKey) ?? '{}') }); } catch { /* default filters */ }
+    try { setFilters({ ...defaults, ...JSON.parse(localStorage.getItem(configKey) ?? localStorage.getItem(oldConfigKey) ?? '{}') }); } catch { /* default filters */ }
     setReady(true);
-  }, [configKey]);
+  }, [configKey, oldConfigKey]);
   useEffect(() => { if (ready) try { localStorage.setItem(configKey, JSON.stringify(filters)); } catch { /* browser storage optional */ } }, [configKey, filters, ready]);
   useEffect(() => {
     let active = true;
@@ -281,7 +282,7 @@ export default function Backlinks({ project, request, initialTab = 'overview' }:
     </form>}
     {caps && (reportTabs[tab] || tab === 'gap' || tab === 'opportunities') && <section className="panel linkPanel" aria-label="Бюджет ссылочных данных">
       <div className="panelHead"><h2>{statusText(caps.provider)}</h2>{!caps.reason && <button className="secondary" disabled={busy || pending} onClick={() => void estimate('balance')}>Проверить остаток у провайдера</button>}</div>
-      <p className="linkMeta">{caps.reason ?? `Доступно для проекта: ${number.format(caps.usage.available)} кредитов. В рабочем пространстве учтено ${number.format(caps.usage.accounted)} из ${number.format(caps.usage.monthly_limit)}, в резерве ${number.format(caps.usage.held)}.`}
+      <p className="linkMeta">{caps.reason ?? `Доступно для домена: ${number.format(caps.usage.available)} кредитов. В рабочем пространстве учтено ${number.format(caps.usage.accounted)} из ${number.format(caps.usage.monthly_limit)}, в резерве ${number.format(caps.usage.held)}.`}
         {caps.provider_balance && ` Баланс провайдера: ${number.format(caps.provider_balance.remaining_provider_credits)} · ${new Date(caps.provider_balance.fetched_at).toLocaleString('ru-RU')}.`}</p>
     </section>}
     {quote && <section className="panel linkPanel" aria-label="Подтверждение обновления"><h2>Подтверждение сбора</h2>
@@ -317,7 +318,7 @@ export default function Backlinks({ project, request, initialTab = 'overview' }:
       </>}
     </section>}
     {(tab === 'gap' || tab === 'opportunities') && <section className="panel linkPanel">
-      <h2>{tabs[tab]}</h2><p className="linkMeta">Сравнение использует только сохранённые отчёты «Ссылающиеся домены» того же проекта и объёма. Соберите их для {scope.target || project.domain} и конкурентов. Сводки помогают подтвердить охват.</p>
+      <h2>{tabs[tab]}</h2><p className="linkMeta">Сравнение использует только сохранённые отчёты «Ссылающиеся домены» для того же домена и объёма. Соберите их для {scope.target || project.domain} и конкурентов. Сводки помогают подтвердить охват.</p>
       <form className="linkControls" onSubmit={e => { e.preventDefault(); void compare(); }}><label className="linkField">До 4 доменов через пробел<input value={competitors} onChange={e => setCompetitors(e.target.value)} required maxLength={1024}/></label><button className="primary" disabled={busy || rivals.length > 4}>Сравнить сохранённые выборки</button></form>
       {tab === 'opportunities' && <p className="linkMeta">{caps?.ai} {caps?.unlinked_mentions}</p>}
       {comparison && <><p role="status">{comparison.coverage_complete ? 'Объёмы сверены со сводками провайдера.' : 'Неполное покрытие: отсутствие донора в выборке не означает отсутствие ссылки.'}</p>
@@ -330,7 +331,7 @@ export default function Backlinks({ project, request, initialTab = 'overview' }:
       </>}
     </section>}
     {tab === 'opportunities' && <section className="panel linkPanel"><h2>Упоминания бренда без ссылки</h2>
-      <p className="linkMeta">Поиск по сохранённой реальной выдаче проекта с последующей проверкой статического HTML. Демо не используется.</p>
+      <p className="linkMeta">Кандидаты берутся из сохранённой выдачи всех профилей домена. Новые поисковые запросы не запускаются.</p>
       <form className="linkControls" onSubmit={e => { e.preventDefault(); void action(async () => { setMentions(await request<Mentions>(path + '/mentions', { brand })); reload(n => n + 1); }); }}>
         <label className="linkField">Бренд<input value={brand} onChange={e => setBrand(e.target.value)} minLength={2} maxLength={80} required/></label>
         <button className="primary" disabled={busy || !caps?.verification_enabled || ['queued', 'running'].includes(mentions?.status ?? '')}>Проверить сохранённую выдачу</button>
