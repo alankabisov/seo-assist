@@ -1,0 +1,25 @@
+# Agent state, scratch work, and local QA output
+.agent-work/
+.pi/
+.claude/
+.codex/
+.aider*/
+.aider*.md
+artifacts/
+/[Pp]lan.md
+/[Pp]rompt.md
+/[Pp]rompts/
+/[Ss]cratch/
+/*-master-prompt.md
+
+# Local app configuration and build output
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
