@@ -20,6 +20,7 @@ def request(path, body=None):
 def main():
     assert request('/health') == {'status': 'ok'}
     assert request('/integrations')['google_competitor_reason']
+    assert request('/search-regions?q=213')[0] == {'id': '213', 'name': 'Москва'}
     domain = 'smoke.seo-assist.example'
     google = request('/projects', {'domain': domain, 'engine': 'google', 'keywords': ['егэ математика профиль']})
     google_estimate = request(f"/projects/{google['id']}/estimate")
@@ -64,8 +65,10 @@ def main():
     archive = request(path + '/report?mode=archive')
     assert archive['covered'] == 0 and archive['source'] == 'legacy_xmlriver'
     assert request(path + '/jobs?mode=demo')[0]['id'] == job['id']
-    assert request(path + '/report?job_id=' + job['id'])['rows'] == result['rows']
-    assert f'{domain},yandex,213,mobile,demo'.encode() in request(path + '/export')
+    assert request(path + '/report')['source'] == 'public_search_api_yandex'
+    assert request(path + '/jobs') == []
+    assert request(path + '/report?mode=demo&job_id=' + job['id'])['rows'] == result['rows']
+    assert f'{domain},yandex,213,mobile,demo'.encode() in request(path + '/export?mode=demo')
     bad_origin = Request(base + '/projects', data=b'{}', headers={'Content-Type': 'application/json', 'Origin': 'https://example.com'})
     try:
         urlopen(bad_origin, timeout=10)

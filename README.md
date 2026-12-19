@@ -42,7 +42,6 @@ SEO Assist brings the essentials together in one workspace, from a domain and a 
 Built for developers, indie founders, SEO specialists, and small teams who want actionable data, transparent collection costs, and the freedom to run their own tooling.
 
 - **Local-first by design:** run the application on your own machine and keep project history in your own database.
-- **Try before you connect:** the demo works without API keys or paid requests.
 - **No surprise API calls:** paid collection is disabled by default, and jobs require a confirmed usage estimate.
 - **Evidence over vanity metrics:** reports show what was actually observed, not an imaginary picture of the entire search market.
 
@@ -64,7 +63,6 @@ The search for a better workflow became a product of its own. **SEO Assist is bu
 | **Search profiles** | Maintain separate keyword sets and ranking histories by search engine, region, and device. |
 | **Backlink analytics** | Collect and review project-scoped backlink reports through SE Ranking Data API, with separate live HTML verification. |
 | **Cost-aware collection** | Review request or credit estimates before paid jobs enter the queue. Reopen saved backlink reports without triggering new collection. |
-| **Demo mode** | Explore the workflow using synthetic data, with no credentials or paid API calls. |
 | **Your data, your history** | Keep project history locally, distinguish data sources, revisit past runs, and export rank reports. |
 
 ### From domain to SEO insight
@@ -89,7 +87,6 @@ flowchart LR
 git clone https://github.com/alankabisov/seo-assist.git
 cd seo-assist
 make up
-make smoke
 ```
 
 Open **[http://localhost:3000](http://localhost:3000)** in your browser.
@@ -106,7 +103,6 @@ If port 3000 is busy:
 
 ```bash
 WEB_PORT=3001 make up
-SMOKE_URL=http://127.0.0.1:3001 make smoke
 ```
 
 | Endpoint | Purpose |
@@ -124,24 +120,21 @@ docker compose down
 
 </details>
 
-### Take it for a spin with MAIA
+### Run a rank check
 
-1. Select `edumaia.ru` on the home page and save the suggested keywords as a project.
-2. Open the rank-check workflow and start a **demo run**.
-3. Inspect search results for individual queries, compare past runs, or download a CSV in the rankings section.
-4. Open the competitor section and view the Keyword Gap for a competing domain.
-
-The demo uses clearly marked synthetic history. Queries without a demo fixture are flagged as coverage errors. Demo results, official live results, and legacy archived results remain separate.
+1. Add your domain and target keywords. Type a region name or code in the profile form to find it in the Yandex region directory.
+2. With the Yandex integration enabled, click **Check rankings**. The button shows the number of paid requests before you start.
+3. View results and previous runs below the project settings. Inspect individual queries or download a CSV from the same page.
+4. Open the competitor section to view the Keyword Gap for a competing domain.
 
 ## Data sources
 
-SEO Assist separates observation from estimation, and demo data from live data.
+The application shows live provider observations and legacy archived results separately.
 
 | Source | Use | Status |
 | --- | --- | --- |
 | Yandex Search API | Live SERP and rank checks | Official provider · opt-in |
 | SE Ranking Data API | Backlink reports | Opt-in, credit-based |
-| Demo fixtures | Explore the rank-tracking workflow | Available without API keys |
 | XMLRiver | Legacy ranking history | Archive only |
 
 ### Live rank tracking
@@ -165,7 +158,7 @@ Each project can have independent search profiles. Adding the same profile again
 - Rankings reflect the API response and may differ from browser search results. A short response is not treated as proof that a domain is absent from the top 10.
 - Report and CSV records include the observed depth, timestamps, and status. Public competitor positions in Google are not available.
 - Reports describe only the tracked keyword set, not the entire market.
-- The estimate shows the number of API requests, not their monetary price. A paid job is created only after the estimate is confirmed.
+- The check button shows the number of API requests, not their monetary price. Clicking it approves up to that number. Opening a project or report does not start collection.
 - Request reservations are held through job completion and for another 24 hours, even after cancellation. In-flight requests are not interrupted or automatically retried.
 - The Yandex API integration has been tested against contract fixtures; paid live execution has not yet been validated.
 
@@ -217,8 +210,10 @@ npm --prefix apps/web ci
 npm --prefix apps/web run build
 
 make test lint
-make up smoke test-db
+make up test-db
 ```
+
+Run `make smoke` only against a disposable instance. It creates test profiles and uses synthetic fixtures without sending paid requests.
 
 ## Documentation
 
@@ -235,7 +230,7 @@ make up smoke test-db
 
 ## Project status
 
-SEO Assist is an evolving local-first product. Rank tracking, competitor analysis, Keyword Gap, demo workflows, and project-scoped backlink reporting are the current focus.
+SEO Assist is an evolving local-first product. Rank tracking, competitor analysis, Keyword Gap, and project-scoped backlink reporting are the current focus.
 
 Paid Yandex live execution remains unvalidated. Wordstat, site-owner OAuth, GEO (generative engine optimization), a comprehensive technical SEO audit, and SaaS authentication are not implemented yet.
 

@@ -28,7 +28,7 @@ class PostgresTests(unittest.TestCase):
                   'PAID_API_ENABLED': 'true', 'YANDEX_CLOUD_FOLDER_ID': 'test', 'YANDEX_SEARCH_API_KEY': 'test',
                   'YANDEX_SEARCH_MAX_DAILY_REQUESTS': '2'}
         with patch.dict('os.environ', config), patch('providers.httpx.stream') as network:
-            historical, duplicate = uuid4(), uuid4()
+            historical, duplicate, example = uuid4(), uuid4(), uuid4()
             stale, archived = uuid4(), uuid4()
             with main.db() as con:
                 path = Path(main.__file__).with_name('migrations') / '001.sql'
@@ -39,6 +39,8 @@ class PostgresTests(unittest.TestCase):
                             (historical, Jsonb(['alpha'])))
                 con.execute("INSERT INTO projects VALUES (%s,'target.example',%s,'yandex','desktop','',now() - interval '1 day')",
                             (duplicate, Jsonb(['alpha', 'beta'])))
+                con.execute("INSERT INTO projects (id,domain,keywords,engine,device,region) VALUES (%s,'edumaia.ru',%s,'google','desktop','')",
+                            (example, Jsonb(['егэ математика профиль'])))
                 for identifier, status in ((stale, 'queued'), (archived, 'done')):
                     con.execute("INSERT INTO jobs (id,project_id,mode,status,requests,keywords,token) VALUES (%s,%s,'live',%s,2,%s,%s)",
                                 (identifier, duplicate, status, Jsonb(['alpha', 'beta']), uuid4()))
@@ -46,6 +48,7 @@ class PostgresTests(unittest.TestCase):
             main.migrate()
             main.migrate()
             self.assertEqual(main.get_job(stale)['status'], 'failed')
+            self.assertTrue(main.get_project(example)['hidden'])
             self.assertEqual(main.get_project(duplicate)['canonical_id'], historical)
             self.assertEqual(main.get_project(historical)['keywords'], ['alpha', 'beta'])
             self.assertEqual(main.create(main.Scope(domain='https://TARGET.example/path'))['id'], historical)
@@ -105,6 +108,9 @@ class PostgresTests(unittest.TestCase):
             self.assertCountEqual(main.get_project(profile_id)['keywords'], ['alpha', 'beta'])
             self.assertNotEqual(main.create(main.Scope(domain='concurrent.example', device='mobile'))['id'], profile_id)
             self.assertNotEqual(main.create(main.Scope(domain='concurrent.example', region='213'))['id'], profile_id)
+            restored = main.create(main.Scope(domain='edumaia.ru', engine='google'))
+            self.assertEqual(restored['id'], example)
+            self.assertFalse(restored['hidden'])
             network.assert_not_called()
 
     @staticmethod

@@ -7,16 +7,16 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 import psycopg
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import Response
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from analysis import DEMO, csv_cell, hostname, normalize, report
+from analysis import csv_cell, hostname, normalize, report
 from backlinks import router as backlink_router
 from providers import DEPTH, SOURCE, limit, live_unavailable
-from search_regions import with_region_name
+from search_regions import suggest_regions, with_region_name
 
 ReportMode = Literal['demo', 'live', 'archive']
 SOURCES = {'demo': 'demo', 'live': SOURCE, 'archive': 'legacy_xmlriver'}
@@ -109,13 +109,18 @@ def health():
 def integrations():
     reason = live_unavailable('yandex')
     return {'yandex_search': reason is None, 'yandex_search_reason': reason, 'daily_request_cap': limit(),
-            'google_competitor_reason': live_unavailable('google'), 'demo_keywords': list(DEMO)}
+            'google_competitor_reason': live_unavailable('google')}
+
+
+@app.get('/api/v1/search-regions')
+def search_regions(q: str = Query(max_length=160)):
+    return suggest_regions(q)
 
 
 @app.get('/api/v1/projects')
 def projects():
     with db() as con:
-        rows = con.execute('SELECT * FROM projects WHERE canonical_id IS NULL ORDER BY created_at DESC, id DESC LIMIT 100').fetchall()
+        rows = con.execute('SELECT * FROM projects WHERE canonical_id IS NULL AND NOT hidden ORDER BY created_at DESC, id DESC LIMIT 100').fetchall()
     return [with_region_name(row) for row in rows]
 
 
@@ -135,6 +140,8 @@ def create(data: Scope):
             row = con.execute('''SELECT * FROM projects WHERE (domain,engine,region,device)=(%s,%s,%s,%s)
                 AND canonical_id IS NULL FOR UPDATE''', scope).fetchone()
             row = add_keywords(con, row, keys)
+            if row['hidden']:
+                row = con.execute('UPDATE projects SET hidden=false WHERE id=%s RETURNING *', (row['id'],)).fetchone()
     return with_region_name(row)
 
 
@@ -204,7 +211,7 @@ def cancel(identifier: UUID):
 
 
 @app.get('/api/v1/projects/{identifier}/jobs')
-def job_history(identifier: UUID, mode: ReportMode = 'demo'):
+def job_history(identifier: UUID, mode: ReportMode = 'live'):
     with db() as con:
         project(con, identifier)
         return con.execute('''SELECT id, mode, source, status, created_at, finished_at FROM jobs
@@ -213,7 +220,7 @@ def job_history(identifier: UUID, mode: ReportMode = 'demo'):
 
 
 @app.get('/api/v1/projects/{identifier}/report')
-def project_report(identifier: UUID, mode: ReportMode = 'demo', job_id: UUID | None = None):
+def project_report(identifier: UUID, mode: ReportMode = 'live', job_id: UUID | None = None):
     source = SOURCES[mode]
     with db() as con:
         row = project(con, identifier)
@@ -239,7 +246,7 @@ def project_report(identifier: UUID, mode: ReportMode = 'demo', job_id: UUID | N
 
 
 @app.get('/api/v1/projects/{identifier}/export')
-def export(identifier: UUID, mode: ReportMode = 'demo', job_id: UUID | None = None):
+def export(identifier: UUID, mode: ReportMode = 'live', job_id: UUID | None = None):
     data = project_report(identifier, mode, job_id)
     buf = StringIO()
     writer = csv.writer(buf)
