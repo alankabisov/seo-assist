@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from analysis import DEMO, csv_cell, hostname, normalize, report
+from backlinks import router as backlink_router
 from providers import DEPTH, SOURCE, limit, live_unavailable
 
 ReportMode = Literal['demo', 'live', 'archive']
@@ -41,6 +42,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title='SEO Assist API', version='1.0', lifespan=lifespan, docs_url='/api/v1/docs', openapi_url='/api/v1/openapi.json', redoc_url=None)
+app.include_router(backlink_router)
 
 
 class Scope(BaseModel):

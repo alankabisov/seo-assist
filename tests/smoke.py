@@ -20,6 +20,13 @@ def request(path, body=None):
 def main():
     assert request('/health') == {'status': 'ok'}
     assert request('/integrations')['google_competitor_reason']
+    catalog = request('/backlinks/data-sources')
+    assert catalog['catalogue'] == 'https://index.commoncrawl.org/graphinfo.json'
+    if not catalog['published_levels']:
+        overview = request('/backlinks/overview?domain=edumaia.ru')
+        assert overview['status'] == 'not_imported' and overview['snapshot'] is None and 'authority' not in overview
+        assert request('/backlinks/referring-domains?domain=edumaia.ru')['items'] == []
+    assert request('/backlinks/verified?domain=edumaia.ru')['granularity'] == 'url'
     google = request('/projects', {'domain': 'edumaia.ru', 'engine': 'google', 'keywords': ['егэ математика профиль']})
     google_estimate = request(f"/projects/{google['id']}/estimate")
     assert not google_estimate['live_available'] and google_estimate['live_requests'] is None

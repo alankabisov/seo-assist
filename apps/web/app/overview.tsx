@@ -64,7 +64,7 @@ export default function Overview({ engine, setEngine, range, setRange, go, openP
   const metrics = [
     { label: 'Видимость в поиске', number: formatMetric(visibility, true), delta: '+8,4 п.п.', Icon: ChartLineUp, tone: 'purple', page: 'rankings' },
     { label: 'Ключи в топ 10', number: formatMetric(keywords), delta: '+124', Icon: Crosshair, tone: 'blue', page: 'keywords' },
-    { label: 'Ссылающиеся домены', number: range === '7 дней' ? '381' : range === '90 дней' ? '397' : '386', delta: '+23', Icon: LinkSimple, tone: 'orange', page: 'links' },
+    { label: 'Ссылающиеся домены', number: '—', delta: '', Icon: LinkSimple, tone: 'orange', page: 'links' },
     { label: 'Упоминания в ИИ', number: formatMetric(ai, true), delta: '−2,1 п.п.', Icon: Sparkle, tone: 'green', page: 'ai' },
   ] as const;
   return <>
@@ -86,7 +86,7 @@ export default function Overview({ engine, setEngine, range, setRange, go, openP
       <select aria-label="Поисковая система" value={engine} onChange={event => setEngine(event.target.value)}>{['Яндекс', 'Google'].map(option => <option key={option}>{option}</option>)}</select>
       <select aria-label="Период обзора" value={range} onChange={event => setRange(event.target.value)}>{rangeOptions.map(option => <option key={option}>{option}</option>)}</select>
     </div></div>
-    <div className="metrics">{metrics.map(({ label, number, delta, Icon, tone, page }) => <button onClick={() => go(page)} className="metric" key={label}><div className="metricTop"><span className={`tile ${tone}`}><Icon size={18}/></span><ArrowUpRight className="cardArrow" size={17}/></div><span className="metricLabel">{label}</span><div className="metricBottom"><strong>{number}</strong><span className={delta.startsWith('−') ? 'delta down' : 'delta'}>{delta.startsWith('−') ? <ArrowDownRight size={13}/> : <ArrowUpRight size={13}/>} {delta}</span></div></button>)}</div>
+    <div className="metrics">{metrics.map(({ label, number, delta, Icon, tone, page }) => <button onClick={() => go(page)} className="metric" key={label}><div className="metricTop"><span className={`tile ${tone}`}><Icon size={18}/></span><ArrowUpRight className="cardArrow" size={17}/></div><span className="metricLabel">{label}</span><div className="metricBottom"><strong>{number}</strong>{delta ? <span className={delta.startsWith('−') ? 'delta down' : 'delta'}>{delta.startsWith('−') ? <ArrowDownRight size={13}/> : <ArrowUpRight size={13}/>} {delta}</span> : <span className="miniBadge">Снимки Common Crawl</span>}</div></button>)}</div>
     <div className="overviewGrid">
       <TrendChart engine={engine} range={range}/>
       <section className="panel priorities"><div className="panelHead"><div><h2>Куда двигаться</h2><p>От данных к следующим действиям</p></div><span className="tile purple"><Sparkle size={18}/></span></div>
