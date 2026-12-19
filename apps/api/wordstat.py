@@ -1,39 +1,64 @@
 """Opt-in keyword demand research through the official Yandex Cloud API."""
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from typing import Literal
-from uuid import UUID
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
 
 import httpx
 from fastapi import HTTPException
-from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StrictBool, ValidationError, field_validator, model_validator
+from pydantic import AfterValidator, AwareDatetime, BaseModel, Field, FiniteFloat, StrictBool, ValidationError, field_validator, model_validator
 
 from search_regions import region_names
 
 ENDPOINT = 'https://searchapi.api.cloud.yandex.net/v2/wordstat'
+BATCH_LIMIT = 10
 
 
-class Research(BaseModel):
-    phrase: str = Field(min_length=1, max_length=400)
-    report: Literal['phrases', 'dynamics', 'regions']
+def clean_phrase(value):
+    value = value.strip()
+    if not value or not value.isprintable():
+        raise ValueError('Expected a nonempty single-line phrase')
+    return value
+
+
+Phrase = Annotated[str, Field(min_length=1, max_length=400), AfterValidator(clean_phrase)]
+
+
+class Query(BaseModel):
     device: Literal['all', 'desktop', 'phone', 'tablet'] = 'all'
     region: str = Field(default='', pattern=r'^[0-9]{0,10}$')
     approved: StrictBool = False
     token: UUID
 
-    @field_validator('phrase')
+    @field_validator('region')
     @classmethod
-    def clean_phrase(cls, value):
-        if not value.strip() or any(not c.isprintable() for c in value.strip()):
-            raise ValueError('Expected a nonempty single-line phrase')
-        return value.strip()
+    def check_region(cls, value):
+        if value and not int(value):
+            raise ValueError('Region code must be positive')
+        return value
+
+
+class Research(Query):
+    phrase: Phrase
+    report: Literal['phrases', 'dynamics', 'regions']
 
     @model_validator(mode='after')
-    def check_region(self):
-        if self.region and (not int(self.region) or self.report == 'regions'):
+    def check_report_region(self):
+        if self.region and self.report == 'regions':
             raise ValueError('Region is invalid for this report')
         return self
+
+
+class Batch(Query):
+    phrases: list[Phrase] = Field(min_length=1, max_length=BATCH_LIMIT)
+    max_requests: int = Field(default=0, ge=0, le=BATCH_LIMIT, strict=True)
+
+    @field_validator('phrases')
+    @classmethod
+    def unique_phrases(cls, values):
+        return list(dict.fromkeys(values))
 
 
 class Term(BaseModel):
@@ -75,15 +100,18 @@ def unavailable():
     return None
 
 
-def reserve(con, token):
+def reserve(con, token, count):
     con.execute('SELECT pg_advisory_xact_lock(45014)')
     con.execute("DELETE FROM wordstat_requests WHERE reserved_at <= now() - interval '24 hours'")
     if con.execute('SELECT 1 FROM wordstat_requests WHERE token=%s', (token,)).fetchone():
-        raise HTTPException(409, 'Этот вызов Wordstat уже был подтверждён. Для нового вызова подтвердите расход ещё раз.')
+        raise HTTPException(409, 'Этот запрос Wordstat уже подтверждён. Для нового запроса подтвердите расход ещё раз.')
     used = con.execute('SELECT count(*) AS n FROM wordstat_requests').fetchone()['n']
-    if used >= daily_cap():
-        raise HTTPException(429, 'Лимит Wordstat за последние 24 часа исчерпан.')
-    con.execute('INSERT INTO wordstat_requests (token) VALUES (%s)', (token,))
+    remaining = max(daily_cap() - used, 0)
+    if count > remaining:
+        raise HTTPException(429, f'Требуется вызовов Wordstat: {count}. Остаток лимита: {remaining}.')
+    # Retain the confirmation token for deduplication and one ledger row per provider call.
+    tokens = [token, *(uuid4() for _ in range(count - 1))]
+    con.execute('INSERT INTO wordstat_requests (token) SELECT unnest(%s::uuid[])', (tokens,))
 
 
 def request(method, body):
@@ -156,6 +184,17 @@ def collect(data):
     except (ValidationError, ValueError, OverflowError):
         raise HTTPException(502, 'Ответ Wordstat не соответствует формату отчёта.') from None
     return {**context, **result, 'collected_at': datetime.now(timezone.utc).isoformat()}
+
+
+def collect_batch(data):
+    def collect_phrase(phrase):
+        try:
+            return collect(Research(phrase=phrase, report='phrases', region=data.region, device=data.device, token=data.token))
+        except HTTPException as exc:
+            return {'phrase': phrase, 'error': exc.detail}
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        return {'rows': list(pool.map(collect_phrase, data.phrases))}
 
 
 def rows(raw):

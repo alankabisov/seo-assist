@@ -10,7 +10,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 import main
-from wordstat import Research
+from wordstat import Batch, Research
 
 
 @unittest.skipUnless(os.getenv('TEST_DATABASE_URL'), 'requires TEST_DATABASE_URL (isolated schema)')
@@ -49,6 +49,27 @@ class WordstatBudgetTests(unittest.TestCase):
                 self.assertEqual(run(b), 502)
                 with main.db() as con:
                     self.assertEqual(con.execute('SELECT token FROM wordstat_requests').fetchall(), [{'token': b.token}])
+
+                with patch.dict(os.environ, {'YANDEX_WORDSTAT_MAX_DAILY_REQUESTS': '3'}), patch('wordstat.collect_batch') as batch_collect:
+                    token = uuid4()
+                    too_large = Batch(phrases=['а', 'б', 'в'], max_requests=3, approved=True, token=token)
+                    with self.assertRaises(HTTPException) as error:
+                        main.research_wordstat_batch(too_large)
+                    self.assertEqual(error.exception.status_code, 429)
+                    batch_collect.assert_not_called()
+                    self.assertEqual(collect.call_count, 2)
+                    with main.db() as con:
+                        self.assertEqual(con.execute('SELECT token FROM wordstat_requests').fetchall(), [{'token': b.token}])
+
+                    batch = Batch(phrases=['а', 'б'], max_requests=2, approved=True, token=token)
+                    main.research_wordstat_batch(batch)
+                    with self.assertRaises(HTTPException) as error:
+                        main.research_wordstat_batch(batch)
+                    self.assertEqual(error.exception.status_code, 409)
+                    batch_collect.assert_called_once_with(batch)
+                    self.assertEqual(run(Research(phrase='одна', report='phrases', approved=True, token=uuid4())), 429)
+                    with main.db() as con:
+                        self.assertEqual(con.execute('SELECT count(*) AS n FROM wordstat_requests').fetchone()['n'], 3)
         finally:
             with psycopg.connect(dsn, autocommit=True) as admin:
                 admin.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(schema))

@@ -53,6 +53,48 @@ class WordstatTests(unittest.TestCase):
             database.assert_not_called()
         self.stream.assert_not_called()
 
+    def test_batch_validation_and_confirmation_precede_reservation(self):
+        client = TestClient(main.app)
+        payload = {'phrases': [' a ', 'a', '+b'], 'approved': True, 'max_requests': 2, 'token': str(uuid4())}
+        with patch('main.db') as database:
+            for invalid in ({'phrases': []}, {'phrases': [' ']}, {'phrases': ['a\nb']}, {'phrases': ['x' * 401]},
+                            {'phrases': list(map(str, range(11)))}, {'max_requests': True}):
+                response = client.post('/api/v1/wordstat/batch', json={**payload, **invalid})
+                self.assertEqual(response.status_code, 422)
+            for unapproved in ({'approved': False}, {'max_requests': 1}, {'max_requests': 3}):
+                response = client.post('/api/v1/wordstat/batch', json={**payload, **unapproved})
+                self.assertEqual(response.status_code, 409)
+            database.assert_not_called()
+        self.stream.assert_not_called()
+
+    def test_batch_preserves_order_and_successful_details_when_a_phrase_fails(self):
+        client = TestClient(main.app)
+        token = uuid4()
+        payload = {'phrases': [' теннис ', 'теннис', 'ошибка', '+сквош'], 'device': 'tablet', 'region': '213',
+                   'approved': True, 'max_requests': 3, 'token': str(token)}
+
+        def provider(method, body):
+            self.assertEqual(method, 'topRequests')
+            self.assertEqual((body['regions'], body['devices']), (['213'], ['DEVICE_TABLET']))
+            if body['phrase'] == 'ошибка':
+                raise HTTPException(502, 'Ошибка источника')
+            if body['phrase'] == '+сквош':
+                return {}
+            return {'totalCount': '75', 'results': [{'phrase': 'большой теннис', 'count': '45'}],
+                    'associations': [{'phrase': 'теннисные корты', 'count': '30'}]}
+
+        with patch('main.db'), patch('wordstat.reserve') as reserve, patch('wordstat.request', side_effect=provider) as send:
+            response = client.post('/api/v1/wordstat/batch', json=payload)
+            self.assertEqual(reserve.call_args.args[1:], (token, 3))
+            self.assertEqual(send.call_count, 3)
+        self.assertEqual(response.status_code, 200)
+        first, failed, last = response.json()['rows']
+        self.assertEqual((first['phrase'], first['total_count']), ('теннис', 75))
+        self.assertEqual(first['top'], [{'phrase': 'большой теннис', 'count': 45}])
+        self.assertEqual(first['similar'], [{'phrase': 'теннисные корты', 'count': 30}])
+        self.assertEqual(failed, {'phrase': 'ошибка', 'error': 'Ошибка источника'})
+        self.assertEqual((last['phrase'], last['total_count']), ('+сквош', 0))
+
     def test_top_contract_preserves_operators_and_loads_both_lists(self):
         self.response(status_code=200, json={'totalCount': '428', 'results': [{'phrase': 'теннис', 'count': '120'}],
                                              'associations': [{'phrase': 'теннисные корты', 'count': '65'}]})

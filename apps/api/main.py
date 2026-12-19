@@ -116,18 +116,29 @@ def integrations():
     wordstat_reason = wordstat.unavailable()
     return {'yandex_search': reason is None, 'yandex_search_reason': reason, 'daily_request_cap': limit(),
             'google_competitor_reason': live_unavailable('google'),
-            'wordstat': {'available': wordstat_reason is None, 'reason': wordstat_reason, 'daily_request_cap': wordstat.daily_cap()}}
+            'wordstat': {'available': wordstat_reason is None, 'reason': wordstat_reason,
+                         'daily_request_cap': wordstat.daily_cap(), 'batch_limit': wordstat.BATCH_LIMIT}}
+
+
+def approve_wordstat(data, count, max_requests):
+    if reason := wordstat.unavailable():
+        fail(409, reason)
+    if not data.approved or count != max_requests:
+        fail(409, f'Подтвердите расход Wordstat. Требуется вызовов: {count}.')
+    with db() as con:
+        wordstat.reserve(con, data.token, count)
 
 
 @app.post('/api/v1/wordstat', tags=['wordstat'])
 def research_wordstat(data: wordstat.Research):
-    if reason := wordstat.unavailable():
-        fail(409, reason)
-    if not data.approved:
-        fail(409, 'Подтвердите один платный вызов Wordstat.')
-    with db() as con:
-        wordstat.reserve(con, data.token)
+    approve_wordstat(data, 1, 1)
     return wordstat.collect(data)
+
+
+@app.post('/api/v1/wordstat/batch', tags=['wordstat'])
+def research_wordstat_batch(data: wordstat.Batch):
+    approve_wordstat(data, len(data.phrases), data.max_requests)
+    return wordstat.collect_batch(data)
 
 
 @app.get('/api/v1/search-regions')

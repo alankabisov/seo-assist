@@ -20,6 +20,14 @@ The Wordstat limit is separate from live rank tracking. Each confirmed report re
 
 All reports support an optional device filter. Popular queries and trends also support a single Yandex region filter; leave it blank for all regions. The geographic report returns the provider's full breakdown. Unknown region names are displayed by their Yandex IDs.
 
-Select rows from either phrase list and import them into a search profile. This uses the normal local keyword import: duplicates are normalized and removed, and each profile can hold at most 100 phrases of up to 240 characters. Imported phrases do not start a rank check or issue another Wordstat request.
+### Compare a list of phrases
+
+Choose **Список фраз** in Wordstat and paste one phrase per line. A batch accepts up to 10 distinct phrases with the same region and device settings. Blank lines and duplicate entries after trimming are ignored. The confirmation shows one paid call per phrase, and all calls are reserved together. If the remaining daily budget cannot cover the list, no provider calls are made.
+
+The table shows 30-day query counts in input order. Expand a row to see popular and similar queries from that same response at no extra cost. A provider error is shown on its own row; it does not erase other results and is not treated as zero searches.
+
+### Add terms to a profile
+
+In the single-phrase report, select rows from either phrase list and import them into a search profile. This uses the normal local keyword import: duplicates are normalized and removed, and each profile can hold at most 100 phrases of up to 240 characters. Imported phrases do not start a rank check or issue another Wordstat request.
 
 Results stay in the current view and are not saved as reports. Only imported phrases and minimal request reservations (a confirmation ID and time, expired entries removed on subsequent reservations) go into PostgreSQL. The service sends the requested phrase and filters to Yandex. Automatic niche scoring is not included.
