@@ -5,7 +5,7 @@
 
   <p><strong>Know where you rank. See who outranks you. Find what to improve.</strong></p>
 
-  <p>A local-first SEO intelligence workspace for the Russian search market.<br>
+  <p>A local-first SEO intelligence workspace for organic search growth.<br>
   Track rankings, discover competitors, uncover keyword gaps, and analyze backlinks — without losing control of your data or API spend.</p>
 
   <p>
@@ -42,12 +42,13 @@ SEO Assist brings the essentials together in one workspace, from a domain and a 
 Built for developers, indie founders, SEO specialists, and small teams who want actionable data, transparent collection costs, and the freedom to run their own tooling.
 
 - **Local-first by design:** run the application on your own machine and keep project history in your own database.
+- **Try before you connect:** the demo works without API keys or paid requests.
 - **No surprise API calls:** paid collection is disabled by default, and jobs require a confirmed usage estimate.
 - **Evidence over vanity metrics:** reports show what was actually observed, not an imaginary picture of the entire search market.
 
 ## Why we built it
 
-SEO Assist started with a real problem: finding a practical SEO assistant for **[MAIA](https://edumaia.ru)**, an AI tutor that helps students prepare for Russia's Unified State Exam (EGE) and Basic State Exam (OGE).
+SEO Assist started with a real problem: finding a practical SEO assistant for **[MAIA](https://edumaia.ru)**, an AI tutor that helps students prepare for the Unified State Exam (EGE) and Basic State Exam (OGE).
 
 The goal was simple: understand what students search for, see who competes for those searches, and identify where MAIA could grow — without stitching together disconnected tools or paying for features it didn't need.
 
@@ -61,10 +62,11 @@ The search for a better workflow became a product of its own. **SEO Assist is bu
 | **Competitor discovery** | Identify domains competing for the same tracked keywords and compare observed search visibility. |
 | **Keyword Gap** | Discover observed gaps between your domain and competitors across tracked queries. |
 | **Search profiles** | Maintain separate keyword sets and ranking histories by search engine, region, and device. |
-| **Backlink analytics** | Collect and review domain-scoped backlink reports through SE Ranking Data API, with separate live HTML verification. |
+| **Backlink analytics** | Collect and review project-scoped backlink reports through SE Ranking Data API, with separate live HTML verification. |
 | **Site audit** | Run 43 tested HTTP and HTML rules, inspect evidence, compare saved runs, and schedule recurring checks. |
 | **Performance evidence** | Run optional native Lighthouse in an isolated browser worker or explicitly refresh PSI, CrUX, and verified webmaster observations. |
 | **Cost-aware collection** | Review request or credit estimates before paid jobs enter the queue. Reopen saved backlink reports without triggering new collection. |
+| **Demo mode** | Explore the workflow using synthetic data, with no credentials or paid API calls. |
 | **Your data, your history** | Keep project history locally, distinguish data sources, revisit past runs, and export rank reports. |
 
 ### From domain to SEO insight
@@ -89,6 +91,7 @@ flowchart LR
 git clone https://github.com/alankabisov/seo-assist.git
 cd seo-assist
 make up
+make smoke
 ```
 
 Open **[http://localhost:3000](http://localhost:3000)** in your browser.
@@ -105,6 +108,7 @@ If port 3000 is busy:
 
 ```bash
 WEB_PORT=3001 make up
+SMOKE_URL=http://127.0.0.1:3001 make smoke
 ```
 
 | Endpoint | Purpose |
@@ -114,8 +118,6 @@ WEB_PORT=3001 make up
 
 Database migrations run automatically when the API starts. To run them manually, use `make migrate`.
 
-The default Docker Compose project name is `seo-assist`. If an earlier installation used a different name, keep its `COMPOSE_PROJECT_NAME` until you have backed up and restored its PostgreSQL data into the new stack. Renaming a Compose project does not move its volumes.
-
 To stop the application while preserving its data:
 
 ```bash
@@ -124,21 +126,24 @@ docker compose down
 
 </details>
 
-### Run a rank check
+### Take it for a spin with MAIA
 
-1. Add your domain and target keywords. Type a region name or code in the profile form to find it in the Yandex region directory.
-2. With the Yandex integration enabled, click **Check rankings**. The button shows the number of paid requests before you start.
-3. View results and previous runs below the project settings. Inspect individual queries or download a CSV from the same page.
-4. Open the competitor section to view the Keyword Gap for a competing domain.
+1. Select `edumaia.ru` on the home page and save the suggested keywords as a project.
+2. Open the rank-check workflow and start a **demo run**.
+3. Inspect search results for individual queries, compare past runs, or download a CSV in the rankings section.
+4. Open the competitor section and view the Keyword Gap for a competing domain.
+
+The demo uses clearly marked synthetic history. Queries without a demo fixture are flagged as coverage errors. Demo results, official live results, and legacy archived results remain separate.
 
 ## Data sources
 
-The application shows live provider observations and legacy archived results separately.
+SEO Assist separates observation from estimation, and demo data from live data.
 
 | Source | Use | Status |
 | --- | --- | --- |
 | Yandex Search API | Live SERP and rank checks | Official provider · opt-in |
 | SE Ranking Data API | Backlink reports | Opt-in, credit-based |
+| Demo fixtures | Explore the rank-tracking workflow | Available without API keys |
 | XMLRiver | Legacy ranking history | Archive only |
 
 ### Live rank tracking
@@ -153,16 +158,16 @@ cp .env.example .env
 
 Configure `YANDEX_CLOUD_FOLDER_ID` and `YANDEX_SEARCH_API_KEY` locally. Keep `PAID_API_ENABLED` and `YANDEX_SEARCH_MAX_DAILY_REQUESTS` disabled until the provider's pricing, data rights, and expected spend have been reviewed.
 
-Each domain can have independent search profiles for rankings, keywords, search competitors, and ranking reports. Adding the same profile again opens it and adds only new keywords.
+Each project can have independent search profiles. Adding the same profile again opens it and adds only new keywords.
 
 <details>
 <summary>What live ranking data means and how requests are controlled</summary>
 
-- The official Yandex Search API performs one synchronous request per keyword. It requests up to [100 results on the first page](https://github.com/yandex-cloud/cloudapi/blob/master/yandex/cloud/searchapi/v2/search_service.proto), without paging or retrying. An empty region uses API defaults.
-- Rankings reflect the order in the API response and may differ from browser search results. If the host is absent, no position is inferred. A short response is not treated as proof that a domain is absent beyond the returned results. Competitor and Keyword Gap metrics still use the top 10.
-- Report and CSV records include the requested and observed depth, timestamps, and status. Older live checks retain their original 10-result depth. Public competitor positions in Google are not available.
+- The official Yandex Search API performs one synchronous request per keyword, collecting the first page (up to 10 documents) for the selected search profile. An empty region uses API defaults.
+- Rankings reflect the API response and may differ from browser search results. A short response is not treated as proof that a domain is absent from the top 10.
+- Report and CSV records include the observed depth, timestamps, and status. Public competitor positions in Google are not available.
 - Reports describe only the tracked keyword set, not the entire market.
-- The check button shows the number of API requests, not their monetary price. Clicking it approves up to that number. Opening a project or report does not start collection.
+- The estimate shows the number of API requests, not their monetary price. A paid job is created only after the estimate is confirmed.
 - Request reservations are held through job completion and for another 24 hours, even after cancellation. In-flight requests are not interrupted or automatically retried.
 - The Yandex API integration has been tested against contract fixtures; paid live execution has not yet been validated.
 
@@ -170,9 +175,7 @@ Each domain can have independent search profiles for rankings, keywords, search 
 
 ### Backlink analytics
 
-Links and Site Audit are scoped to the domain, not to a search profile. Reports, monitoring, audits, and credit limits are shared across that domain's profiles. Brand mention checks use saved live search observations from those profiles without buying searches.
-
-Backlink reports are collected asynchronously through the SE Ranking Data API after approval of the estimated credit usage. Viewing a saved report reads existing data rather than issuing new paid requests.
+Backlink reports are stored per project and collected asynchronously through the SE Ranking Data API after approval of the estimated credit usage. Viewing a saved report reads existing data rather than issuing new paid requests.
 
 Live HTML checks are stored separately from provider data. Both paid backlink collection and crawling are disabled by default.
 
@@ -182,7 +185,7 @@ See [Backlinks: provider setup, crawler, and migration from Common Crawl](docs/B
 
 Site Audit provides bounded HTTP crawls with evidence, rule filters, exports and comparison. Enable crawling with `BACKLINK_VERIFY_ENABLED=true` and the `backlink-verify` Compose profile. To add native mobile/desktop Lighthouse and a JavaScript observation, opt in with `LIGHTHOUSE_ENABLED=true` and the `lighthouse` profile. The browser has no direct network access; its lab results reflect a restricted same-host gateway rather than the complete end-user experience.
 
-See the [audit guide](docs/audit/README.md) for the test commands, optional provider setup and operational limits, and the [benchmark matrix](docs/audit/benchmark-matrix.md) for coverage and gaps.
+See the [audit guide](docs/audit/README.md) for the test commands, verified provider setup and operational limits, and the [benchmark matrix](docs/audit/benchmark-matrix.md) for coverage and gaps.
 
 ## Architecture
 
@@ -224,10 +227,8 @@ npm --prefix apps/web ci
 npm --prefix apps/web run build
 
 make test lint
-make up test-db
+make up smoke test-db
 ```
-
-Run `make smoke` only against a disposable instance. It creates test profiles and uses synthetic fixtures without sending paid requests.
 
 ## Documentation
 
