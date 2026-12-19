@@ -12,7 +12,8 @@ from analysis import fixture, hostname
 
 SOURCE = 'public_search_api_yandex'
 ENDPOINT = 'https://searchapi.api.cloud.yandex.net/v2/web/search'
-DEPTH = 10
+DEPTH = 100
+LEGACY_DEPTH = 10
 MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0.3 Mobile/15E148 Safari/604.1'
 
 
@@ -33,7 +34,7 @@ def live_unavailable(engine):
     return None
 
 
-def parse(xml):
+def parse(xml, depth=DEPTH):
     try:
         root = fromstring(xml, forbid_dtd=True)
     except (ParseError, DefusedXmlException, LookupError, ValueError):
@@ -48,7 +49,7 @@ def parse(xml):
             return []
         raise ValueError('Yandex Search API не вернул выдачу. Проверьте квоту и настройки каталога')
     page = response.findtext('results/grouping/page')
-    if (grouping is not None and grouping.get('mode', 'flat') != 'flat') or page not in (None, '0') or len(groups) > DEPTH:
+    if (grouping is not None and grouping.get('mode', 'flat') != 'flat') or page not in (None, '0') or len(groups) > depth:
         raise ValueError('Выдача не соответствует запрошенной странице или группировке')
     rows = []
     for rank, group in enumerate(groups, 1):
@@ -72,7 +73,7 @@ def parse(xml):
     return rows
 
 
-def collect(project, keyword, mode):
+def collect(project, keyword, mode, depth=DEPTH):
     if mode == 'demo':
         return fixture(keyword)
     if reason := live_unavailable(project['engine']):
@@ -82,7 +83,7 @@ def collect(project, keyword, mode):
     body = {
         'query': {'searchType': 'SEARCH_TYPE_RU', 'queryText': keyword, 'page': '0',
                   'fixTypoMode': 'FIX_TYPO_MODE_OFF', 'familyMode': 'FAMILY_MODE_MODERATE'},
-        'groupSpec': {'groupMode': 'GROUP_MODE_FLAT', 'groupsOnPage': str(DEPTH), 'docsInGroup': '1'},
+        'groupSpec': {'groupMode': 'GROUP_MODE_FLAT', 'groupsOnPage': str(depth), 'docsInGroup': '1'},
         'folderId': os.environ['YANDEX_CLOUD_FOLDER_ID'].strip(), 'responseFormat': 'FORMAT_XML',
     }
     if project['region']:
@@ -105,4 +106,4 @@ def collect(project, keyword, mode):
         xml = base64.b64decode(json.loads(chunks)['rawData'], validate=True)
     except (KeyError, TypeError, ValueError, RecursionError):
         raise ValueError('Некорректный JSON/Base64 Yandex Search API') from None
-    return parse(xml)
+    return parse(xml, depth)

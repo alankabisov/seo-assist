@@ -45,17 +45,19 @@ def report(domain, keywords, snapshots, requested_depth=None):
         for row in sorted(results, key=lambda r: r['rank']):
             best.setdefault(row['host'], row['rank'])
         rank = best.pop(domain, None)
+        in_top10 = rank is not None and rank <= 10
         for host, rival_rank in best.items():
-            rivals.setdefault(host, []).append((rival_rank, rank))
+            if rival_rank <= 10:
+                rivals.setdefault(host, []).append((rival_rank, in_top10))
         if rank is not None:
             state = 'ranked'
         elif requested_depth is None or len(results) >= requested_depth:
-            state = 'outside_top_10'
+            state = 'outside_requested_depth' if requested_depth and requested_depth > 10 else 'outside_top_10'
         else:
             state = 'not_in_returned_depth' if results else 'no_results'
         rows.append({'keyword': key, 'rank': rank, 'state': state, 'observed_at': snap.get('observed_at'), 'results': results, 'returned_depth': len(results)})
-    competitors = sorted(({'domain': host, 'coverage': len(ranks), 'overlap': sum(r[1] is not None for r in ranks), 'avg_rank': round(sum(r[0] for r in ranks)/len(ranks), 1)} for host, ranks in rivals.items()), key=lambda row: (-row['overlap'], -row['coverage'], row['avg_rank'], row['domain']))
-    return {'rows': rows, 'competitors': competitors, 'total': len(rows), 'covered': sum(r['returned_depth'] is not None for r in rows), 'top3': sum(0 < (r['rank'] or 0) <= 3 for r in rows), 'top10': sum(r['rank'] is not None for r in rows)}
+    competitors = sorted(({'domain': host, 'coverage': len(ranks), 'overlap': sum(r[1] for r in ranks), 'avg_rank': round(sum(r[0] for r in ranks)/len(ranks), 1)} for host, ranks in rivals.items()), key=lambda row: (-row['overlap'], -row['coverage'], row['avg_rank'], row['domain']))
+    return {'rows': rows, 'competitors': competitors, 'total': len(rows), 'covered': sum(r['returned_depth'] is not None for r in rows), 'top3': sum(0 < (r['rank'] or 0) <= 3 for r in rows), 'top10': sum(0 < (r['rank'] or 0) <= 10 for r in rows)}
 
 
 def csv_cell(value):

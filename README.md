@@ -156,9 +156,9 @@ Each domain can have independent search profiles for rankings, keywords, search 
 <details>
 <summary>What live ranking data means and how requests are controlled</summary>
 
-- The official Yandex Search API performs one synchronous request per keyword, collecting the first page (up to 10 documents) for the selected search profile. An empty region uses API defaults.
-- Rankings reflect the API response and may differ from browser search results. A short response is not treated as proof that a domain is absent from the top 10.
-- Report and CSV records include the observed depth, timestamps, and status. Public competitor positions in Google are not available.
+- The official Yandex Search API performs one synchronous request per keyword. It requests up to [100 results on the first page](https://github.com/yandex-cloud/cloudapi/blob/master/yandex/cloud/searchapi/v2/search_service.proto), without paging or retrying. An empty region uses API defaults.
+- Rankings reflect the order in the API response and may differ from browser search results. If the host is absent, no position is inferred. A short response is not treated as proof that a domain is absent beyond the returned results. Competitor and Keyword Gap metrics still use the top 10.
+- Report and CSV records include the requested and observed depth, timestamps, and status. Older live checks retain their original 10-result depth. Public competitor positions in Google are not available.
 - Reports describe only the tracked keyword set, not the entire market.
 - The check button shows the number of API requests, not their monetary price. Clicking it approves up to that number. Opening a project or report does not start collection.
 - Request reservations are held through job completion and for another 24 hours, even after cancellation. In-flight requests are not interrupted or automatically retried.

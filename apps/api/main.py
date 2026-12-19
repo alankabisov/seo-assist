@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from analysis import csv_cell, hostname, normalize, report
 from backlinks import router as backlink_router
-from providers import DEPTH, SOURCE, limit, live_unavailable
+from providers import DEPTH, LEGACY_DEPTH, SOURCE, limit, live_unavailable
 from search_regions import suggest_regions, with_region_name
 
 ReportMode = Literal['demo', 'live', 'archive']
@@ -193,7 +193,10 @@ def create_job(identifier: UUID, data: Run):
                 AND (finished_at >= now() - interval '24 hours' OR finished_at IS NULL)''', (SOURCE,)).fetchone()['total']
             if count + reserved > limit():
                 fail(409, 'Недостаточно вызовов в лимите за 24 часа')
-        return con.execute('INSERT INTO jobs (id,project_id,mode,source,requests,keywords,token) VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *', (uuid4(), identifier, data.mode, source, count, Jsonb(row['keywords']), data.token)).fetchone()
+        return con.execute('''INSERT INTO jobs (id,project_id,mode,source,requests,keywords,token,requested_depth)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
+                           (uuid4(), identifier, data.mode, source, count, Jsonb(row['keywords']), data.token,
+                            DEPTH if data.mode == 'live' else None)).fetchone()
 
 
 @app.get('/api/v1/jobs/{identifier}')
@@ -214,7 +217,7 @@ def cancel(identifier: UUID):
 def job_history(identifier: UUID, mode: ReportMode = 'live'):
     with db() as con:
         project(con, identifier)
-        return con.execute('''SELECT id, mode, source, status, created_at, finished_at FROM jobs
+        return con.execute('''SELECT id, mode, source, status, created_at, finished_at, requested_depth FROM jobs
             WHERE project_id=ANY(%s) AND source=%s ORDER BY created_at DESC, id DESC LIMIT 50''',
                            (history_profiles(con, identifier), SOURCES[mode])).fetchall()
 
@@ -227,11 +230,11 @@ def project_report(identifier: UUID, mode: ReportMode = 'live', job_id: UUID | N
         profiles = history_profiles(con, identifier)
         run = None
         if job_id:
-            run = con.execute('SELECT id, keywords FROM jobs WHERE id=%s AND project_id=ANY(%s) AND source=%s', (job_id, profiles, source)).fetchone()
+            run = con.execute('SELECT id, keywords, requested_depth FROM jobs WHERE id=%s AND project_id=ANY(%s) AND source=%s', (job_id, profiles, source)).fetchone()
             if not run:
                 fail(404, 'Срез не найден в выбранном проекте и источнике')
         elif mode == 'live':
-            run = con.execute('''SELECT id, keywords FROM jobs WHERE project_id=ANY(%s) AND source=%s AND finished_at IS NOT NULL
+            run = con.execute('''SELECT id, keywords, requested_depth FROM jobs WHERE project_id=ANY(%s) AND source=%s AND finished_at IS NOT NULL
                 ORDER BY created_at DESC, id DESC LIMIT 1''', (profiles, source)).fetchone()
         keywords = run['keywords'] if run else row['keywords']
         if run:
@@ -241,8 +244,11 @@ def project_report(identifier: UUID, mode: ReportMode = 'live', job_id: UUID | N
         else:
             snapshots = con.execute('''SELECT DISTINCT ON (keyword) s.* FROM snapshots s JOIN jobs j ON s.job_id=j.id
                 WHERE j.project_id=ANY(%s) AND j.source=%s ORDER BY keyword, observed_at DESC, job_id DESC''', (profiles, source)).fetchall()
-    return {**report(row['domain'], keywords, {snap['keyword']: snap for snap in snapshots}, requested_depth=DEPTH if mode == 'live' else None),
-            'mode': mode, 'source': source, 'job_id': run['id'] if run else None, 'project': with_region_name(row)}
+    depth = None
+    if mode == 'live':
+        depth = (run['requested_depth'] or LEGACY_DEPTH) if run else DEPTH
+    return {**report(row['domain'], keywords, {snap['keyword']: snap for snap in snapshots}, requested_depth=depth),
+            'mode': mode, 'source': source, 'job_id': run['id'] if run else None, 'requested_depth': depth, 'project': with_region_name(row)}
 
 
 @app.get('/api/v1/projects/{identifier}/export')
@@ -250,10 +256,10 @@ def export(identifier: UUID, mode: ReportMode = 'live', job_id: UUID | None = No
     data = project_report(identifier, mode, job_id)
     buf = StringIO()
     writer = csv.writer(buf)
-    writer.writerow(['domain', 'engine', 'region', 'device', 'mode', 'keyword', 'rank', 'state', 'observed_at', 'source', 'returned_depth'])
+    writer.writerow(['domain', 'engine', 'region', 'device', 'mode', 'keyword', 'rank', 'state', 'observed_at', 'source', 'returned_depth', 'requested_depth'])
     item = data['project']
     for row in data['rows']:
-        writer.writerow(map(csv_cell, [item['domain'], item['engine'], item['region'], item['device'], mode, row['keyword'], row['rank'], row['state'], row['observed_at'], data['source'], row['returned_depth']]))
+        writer.writerow(map(csv_cell, [item['domain'], item['engine'], item['region'], item['device'], mode, row['keyword'], row['rank'], row['state'], row['observed_at'], data['source'], row['returned_depth'], data['requested_depth']]))
     return Response('\ufeff' + buf.getvalue(), media_type='text/csv', headers={'Content-Disposition': 'attachment; filename="seo-assist-rankings.csv"'})
 
 

@@ -29,7 +29,7 @@ class PostgresTests(unittest.TestCase):
                   'YANDEX_SEARCH_MAX_DAILY_REQUESTS': '2'}
         with patch.dict('os.environ', config), patch('providers.httpx.stream') as network:
             historical, duplicate, example = uuid4(), uuid4(), uuid4()
-            stale, archived = uuid4(), uuid4()
+            stale, archived, old_live = uuid4(), uuid4(), uuid4()
             with main.db() as con:
                 path = Path(main.__file__).with_name('migrations') / '001.sql'
                 con.execute(path.read_text())
@@ -45,6 +45,14 @@ class PostgresTests(unittest.TestCase):
                     con.execute("INSERT INTO jobs (id,project_id,mode,status,requests,keywords,token) VALUES (%s,%s,'live',%s,2,%s,%s)",
                                 (identifier, duplicate, status, Jsonb(['alpha', 'beta']), uuid4()))
                 con.execute('INSERT INTO snapshots (job_id,keyword,results) VALUES (%s,%s,%s)', (archived, 'alpha', Jsonb([])))
+                source_migration = path.with_name('002_job_sources.sql')
+                con.execute(source_migration.read_text())
+                con.execute('INSERT INTO schema_versions VALUES (%s)', (source_migration.name,))
+                con.execute('''INSERT INTO jobs (id,project_id,mode,source,status,finished_at,requests,keywords,token)
+                    VALUES (%s,%s,'live',%s,'done',now() - interval '2 days',1,%s,%s)''',
+                            (old_live, duplicate, SOURCE, Jsonb(['alpha']), uuid4()))
+                con.execute('INSERT INTO snapshots (job_id,keyword,results) VALUES (%s,%s,%s)',
+                            (old_live, 'alpha', Jsonb([{'host': 'old.example', 'rank': i} for i in range(1, 11)])))
             main.migrate()
             main.migrate()
             self.assertEqual(main.get_job(stale)['status'], 'failed')
@@ -55,7 +63,10 @@ class PostgresTests(unittest.TestCase):
             self.assertIn(archived, [item['id'] for item in main.job_history(historical, 'archive')])
             self.assertEqual(main.project_report(historical, 'archive', archived)['covered'], 1)
             self.assertEqual(main.project_report(historical, 'archive')['covered'], 1)
-            self.assertEqual(main.project_report(historical, 'live')['covered'], 0)
+            self.assertEqual(main.get_job(old_live)['requested_depth'], 10)
+            old_report = main.project_report(historical, 'live', old_live)
+            self.assertEqual((old_report['requested_depth'], old_report['rows'][0]['state']), (10, 'outside_top_10'))
+            self.assertEqual(main.job_history(historical, 'live')[0]['requested_depth'], 10)
             with self.assertRaises(HTTPException) as error:
                 main.project_report(historical, 'live', archived)
             self.assertEqual(error.exception.status_code, 404)
@@ -82,14 +93,17 @@ class PostgresTests(unittest.TestCase):
                 results = list(pool.map(reserve, (historical, another)))
             self.assertEqual(results.count(409), 1)
             job = next(row for row in results if isinstance(row, dict))
-            self.assertEqual(job['source'], SOURCE)
+            self.assertEqual((job['source'], job['requests'], job['requested_depth']), (SOURCE, 2, 100))
             claimed = worker.next_job()
             self.assertEqual(claimed['id'], job['id'])
             item = job['project_id']
-            with patch('worker.collect', side_effect=[[{'host': 'rival.example', 'rank': 1}], []]) as collect:
+            host = main.get_project(item)['domain']
+            rows = [{'host': host if i == 23 else 'rival.example', 'rank': i} for i in range(1, 101)]
+            with patch('worker.collect', side_effect=[rows, []]) as collect:
                 worker.execute(claimed)
-                self.assertEqual(collect.call_count, 2)
-            self.assertEqual(main.project_report(item, 'live')['covered'], 2)
+                self.assertEqual([call.args[-1] for call in collect.call_args_list], [100, 100])
+            checked = main.project_report(item, 'live')
+            self.assertEqual((checked['covered'], checked['requested_depth'], checked['rows'][0]['rank']), (2, 100, 23))
             newer = uuid4()
             with main.db() as con:
                 con.execute('''INSERT INTO jobs (id,project_id,mode,source,status,finished_at,requests,keywords,token)
@@ -99,7 +113,9 @@ class PostgresTests(unittest.TestCase):
             self.assertEqual((latest['source'], latest['job_id'], latest['covered']), (SOURCE, newer, 0))
             self.assertEqual([row['state'] for row in latest['rows']], ['error', 'no_snapshot'])
             self.assertEqual(main.project_report(item, 'live', job['id'])['covered'], 2)
-            self.assertIn(SOURCE.encode(), main.export(item, 'live', job['id']).body)
+            exported = main.export(item, 'live', job['id']).body
+            self.assertIn(b'returned_depth,requested_depth', exported)
+            self.assertIn(f'{SOURCE},100,100'.encode(), exported)
 
             with ThreadPoolExecutor(max_workers=2) as pool:
                 created = list(pool.map(lambda key: main.create(main.Scope(domain='concurrent.example', keywords=[key])), ('alpha', 'beta')))

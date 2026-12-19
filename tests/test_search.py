@@ -41,7 +41,7 @@ class SearchTests(unittest.TestCase):
             default = collect({'engine': 'yandex', 'region': '', 'device': 'desktop'}, 'математика', 'live')
         self.assertEqual(captured[0], {'query': {'searchType': 'SEARCH_TYPE_RU', 'queryText': 'математика', 'page': '0',
                                                 'fixTypoMode': 'FIX_TYPO_MODE_OFF', 'familyMode': 'FAMILY_MODE_MODERATE'},
-                                       'groupSpec': {'groupMode': 'GROUP_MODE_FLAT', 'groupsOnPage': '10', 'docsInGroup': '1'},
+                                       'groupSpec': {'groupMode': 'GROUP_MODE_FLAT', 'groupsOnPage': '100', 'docsInGroup': '1'},
                                        'folderId': 'folder-fixture', 'responseFormat': 'FORMAT_XML',
                                        'region': '213', 'userAgent': MOBILE_UA})
         self.assertEqual(captured[1], {k: v for k, v in captured[0].items() if k not in ('region', 'userAgent')})
@@ -82,6 +82,26 @@ class SearchTests(unittest.TestCase):
         self.assertEqual((data['covered'], data['top3'], data['top10']), (4, 1, 1))
         self.assertEqual(data['competitors'][0]['coverage'], 2)
         self.assertEqual(data['competitors'][0]['overlap'], 1)
+
+    def test_one_call_finds_rank_23_without_changing_top10_metrics(self):
+        groups = b''.join(f'<group><doc><url>https://{host}/</url></doc></group>'.encode() for host in (
+            'target.example' if rank == 23 else f'rival{rank}.example' for rank in range(1, 101)))
+        xml = b'<yandexsearch><response><results><grouping mode="flat"><page>0</page>' + groups + b'</grouping></results></response></yandexsearch>'
+        with patch.dict('os.environ', CONFIG, clear=True), patch('providers.httpx.stream') as stream:
+            stream.return_value.__enter__.return_value = httpx.Response(200, json={'rawData': base64.b64encode(xml).decode()})
+            rows = collect({'engine': 'yandex', 'region': '', 'device': 'desktop'}, 'keyword', 'live')
+            stream.assert_called_once()
+        data = report('target.example', ['found', 'full', 'short'], {
+            'found': {'results': rows}, 'full': {'results': [dict(row, host='other.example') for row in rows]},
+            'short': {'results': rows[:20]},
+        }, requested_depth=100)
+        self.assertEqual([(row['rank'], row['state'], row['returned_depth']) for row in data['rows']],
+                         [(23, 'ranked', 100), (None, 'outside_requested_depth', 100), (None, 'not_in_returned_depth', 20)])
+        self.assertEqual((data['top3'], data['top10']), (0, 0))
+        self.assertEqual({row['domain'] for row in data['competitors']}, {'other.example', *(f'rival{i}.example' for i in range(1, 11))})
+        self.assertTrue(all(row['overlap'] == 0 for row in data['competitors']))
+        with self.assertRaises(ValueError):
+            parse(xml, depth=10)
 
     def test_csv_escapes_formulas(self):
         for value in ('=1+1', ' +123', '-a', '@x', '\tvalue'):

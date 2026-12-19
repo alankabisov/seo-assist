@@ -40,7 +40,7 @@ def main():
     project = request(path + '/keywords/import', {'keywords': ['егэ математика профиль', 'ЕГЭ математика профиль', 'решение задач егэ по математике', 'уникальная незнакомая фраза']})
     assert len(project['keywords']) == 3
     estimate = request(path + '/estimate')
-    assert (estimate['demo_requests'], estimate['live_requests'], estimate['depth']) == (0, 3, 10)
+    assert (estimate['demo_requests'], estimate['live_requests'], estimate['depth']) == (0, 3, 100)
     try:
         request(path + '/jobs', {'token': str(uuid4()), 'mode': 'live', 'approved': False})
         raise AssertionError('Unapproved live job was accepted')

@@ -4,7 +4,7 @@ from psycopg.types.json import Jsonb
 
 from backlink_service import work_once as work_links
 from main import db, migrate, project
-from providers import SOURCE, collect
+from providers import LEGACY_DEPTH, SOURCE, collect
 
 
 def next_job():
@@ -17,6 +17,7 @@ def next_job():
 
 def execute(job):
     identifier = job['id']
+    depth = job['requested_depth'] or LEGACY_DEPTH
     with db() as con:
         item = project(con, job['project_id'])
     for keyword in job['keywords']:
@@ -25,7 +26,7 @@ def execute(job):
         if flags['cancel_requested'] or flags['status'] != 'running':
             break
         try:
-            results, error = Jsonb(collect(item, keyword, job['mode'])), None
+            results, error = Jsonb(collect(item, keyword, job['mode'], depth)), None
         except ValueError as exc:
             results, error = None, str(exc)
         with db() as con:
