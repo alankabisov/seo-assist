@@ -62,6 +62,7 @@ The search for a better workflow became a product of its own. **Findflare is bui
 | **Competitor discovery** | Identify domains competing for the same tracked keywords and compare observed search visibility. |
 | **Keyword Gap** | Discover observed gaps between your domain and competitors across tracked queries. |
 | **Wordstat research** | Explore popular and similar queries, monthly demand, and regional interest in Yandex; add selected phrases to a search profile. |
+| **Saved keyword measurements** | Collect positions and Yandex Wordstat frequency together. Google positions are period averages for an accessible Search Console property. |
 | **Search profiles** | Maintain separate keyword sets and ranking histories by search engine, region, and device. |
 | **Backlink analytics** | Collect and review project-scoped backlink reports through SE Ranking Data API, with separate live HTML verification. |
 | **Site audit** | Run 75 tested technical rules, inspect evidence, compare saved runs, and schedule recurring checks. |
@@ -181,7 +182,7 @@ Each project can have independent search profiles. Adding the same profile again
 
 Open **Wordstat** to look up a phrase, inspect its monthly trend or regional demand, and add selected popular or similar queries to a search profile. Each report is an explicit provider call; importing phrases is local and does not call Wordstat.
 
-See the [Wordstat guide](docs/WORDSTAT.md) for setup, limits, and metric definitions.
+See the [Wordstat guide](docs/WORDSTAT.md) for setup, limits, and how to save position and frequency measurements together from **Projects**.
 
 ### Backlink analytics
 

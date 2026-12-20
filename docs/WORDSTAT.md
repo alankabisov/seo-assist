@@ -26,6 +26,16 @@ Choose **Список фраз** in Wordstat and paste one phrase per line. A ba
 
 The table shows 30-day query counts in input order. Expand a row to see popular and similar queries from that same response at no extra cost. A provider error is shown on its own row; it does not erase other results and is not treated as zero searches.
 
+### Save positions and frequency together
+
+In **Проекты**, add a domain, search engine, region, and keywords, then choose **Сохранить и рассчитать**. The form shows how many calls each source needs. Only the phrases in the form are collected; existing phrases outside the form are unchanged. **Только сохранить** makes no provider calls.
+
+- **Yandex:** positions are observed in Yandex Search API, up to 100 results per phrase. With all devices selected, the request uses the API's default device context and is not an aggregate of separate rankings.
+- **Google:** positions are averages over 28 finalized calendar days in Search Console, not current SERP ranks. The end date uses Pacific Time with a three-day lag. Set `GSC_ACCESS_TOKEN` to an OAuth access token with `https://www.googleapis.com/auth/webmasters.readonly`, and `GSC_PROPERTY` to the exact [accessible property](https://developers.google.com/webmaster-tools/v1/sites/list), such as `sc-domain:example.com` or `https://example.com/`. The app does not obtain or refresh tokens. Without access to the corresponding property, only Wordstat is collected; a missing Search Console row is not a position of zero.
+- **Frequency is always Yandex Wordstat**, even in a Google profile. All devices means an unfiltered Wordstat result. Google profiles use countries, not cities. Supported country choices map to the same country in Wordstat; a legacy Google city-code profile needs a new country profile for this workflow.
+
+One Yandex calculation requires one Search API and one Wordstat call per phrase. With Search Console configured, Google uses one read-only Search Analytics call and one Wordstat call per phrase. Paid budgets are reserved together before jobs run, and history is read from PostgreSQL without requesting either provider. Cancelled and failed requests are not automatically retried and reservations are not refunded.
+
 ### Add terms to a profile
 
 In the single-phrase report, select rows from either phrase list and import them into a search profile. This uses the normal local keyword import: duplicates are normalized and removed, and each profile can hold at most 100 phrases of up to 240 characters. Imported phrases do not start a rank check or issue another Wordstat request.

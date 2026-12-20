@@ -11,14 +11,15 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import Response
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, model_validator
 
+import google_console
 from analysis import csv_cell, hostname, normalize, report
 from backlinks import router as backlink_router
 from audit_sources_api import router as audit_sources_router
 from lighthouse_api import router as lighthouse_router
 from providers import DEPTH, LEGACY_DEPTH, SOURCE, limit, live_unavailable
-from search_regions import suggest_regions, with_region_name
+from search_regions import COUNTRY_WORDSTAT, search_countries, suggest_regions, with_region_name
 import wordstat
 
 ReportMode = Literal['demo', 'live', 'archive']
@@ -55,8 +56,14 @@ class Scope(BaseModel):
     domain: str = Field(max_length=2048)
     keywords: list[str] = Field(max_length=100, default_factory=list)
     engine: Literal['yandex', 'google'] = 'yandex'
-    device: Literal['desktop', 'mobile'] = 'desktop'
-    region: str = Field(default='', pattern=r'^\d{0,10}$')
+    device: Literal['all', 'desktop', 'mobile'] = 'desktop'
+    region: str = Field(default='', pattern=r'^(?:[0-9]{0,10}|[a-z]{3})$')
+
+    @model_validator(mode='after')
+    def check_region(self):
+        if self.region.isalpha() and (self.engine != 'google' or self.region not in COUNTRY_WORDSTAT):
+            raise ValueError('Unsupported country code')
+        return self
 
 
 class Keywords(BaseModel):
@@ -68,6 +75,18 @@ class Run(BaseModel):
     token: UUID
     approved: bool = False
     max_requests: int = Field(default=0, ge=0, le=100)
+
+
+class MeasurementCalls(BaseModel):
+    yandex: int = Field(ge=0, le=100, strict=True)
+    google: int = Field(ge=0, le=100, strict=True)
+    wordstat: int = Field(ge=0, le=100, strict=True)
+
+
+class MeasurementRun(Scope):
+    approved: StrictBool = False
+    calls: MeasurementCalls
+    token: UUID
 
 
 def fail(status, message):
@@ -115,7 +134,7 @@ def integrations():
     reason = live_unavailable('yandex')
     wordstat_reason = wordstat.unavailable()
     return {'yandex_search': reason is None, 'yandex_search_reason': reason, 'daily_request_cap': limit(),
-            'google_competitor_reason': live_unavailable('google'),
+            'google_competitor_reason': live_unavailable('google'), 'google_search_console': google_console.configured(),
             'wordstat': {'available': wordstat_reason is None, 'reason': wordstat_reason,
                          'daily_request_cap': wordstat.daily_cap(), 'batch_limit': wordstat.BATCH_LIMIT}}
 
@@ -146,6 +165,11 @@ def search_regions(q: str = Query(max_length=160)):
     return suggest_regions(q)
 
 
+@app.get('/api/v1/search-countries')
+def countries():
+    return search_countries()
+
+
 @app.get('/api/v1/projects')
 def projects():
     with db() as con:
@@ -153,25 +177,86 @@ def projects():
     return [with_region_name(row) for row in rows]
 
 
-@app.post('/api/v1/projects', status_code=201)
-def create(data: Scope):
+def scope_inputs(data):
     try:
         host = hostname(data.domain)
     except ValueError:
         fail(422, 'Укажите корректное доменное имя')
-    keys = validated(data.keywords)
-    scope = (host, data.engine, data.region, data.device)
+    return (host, data.engine, data.region, data.device), validated(data.keywords)
+
+
+def save_scope(con, scope, keys):
+    row = con.execute('''INSERT INTO projects (id, keywords, domain, engine, region, device) VALUES (%s,%s,%s,%s,%s,%s)
+        ON CONFLICT (domain, engine, region, device) WHERE canonical_id IS NULL DO NOTHING RETURNING *''',
+                      (uuid4(), Jsonb(keys), *scope)).fetchone()
+    if row is None:
+        row = con.execute('''SELECT * FROM projects WHERE (domain,engine,region,device)=(%s,%s,%s,%s)
+            AND canonical_id IS NULL FOR UPDATE''', scope).fetchone()
+        row = add_keywords(con, row, keys)
+        if row['hidden']:
+            row = con.execute('UPDATE projects SET hidden=false WHERE id=%s RETURNING *', (row['id'],)).fetchone()
+    return row
+
+
+@app.post('/api/v1/projects', status_code=201)
+def create(data: Scope):
+    scope, keys = scope_inputs(data)
     with db() as con:
-        row = con.execute('''INSERT INTO projects (id, keywords, domain, engine, region, device) VALUES (%s,%s,%s,%s,%s,%s)
-            ON CONFLICT (domain, engine, region, device) WHERE canonical_id IS NULL DO NOTHING RETURNING *''',
-                          (uuid4(), Jsonb(keys), *scope)).fetchone()
-        if row is None:
-            row = con.execute('''SELECT * FROM projects WHERE (domain,engine,region,device)=(%s,%s,%s,%s)
-                AND canonical_id IS NULL FOR UPDATE''', scope).fetchone()
-            row = add_keywords(con, row, keys)
-            if row['hidden']:
-                row = con.execute('UPDATE projects SET hidden=false WHERE id=%s RETURNING *', (row['id'],)).fetchone()
-    return with_region_name(row)
+        return with_region_name(save_scope(con, scope, keys))
+
+
+def measurement_plan(scope, keys):
+    host, engine, region, _ = scope
+    if engine == 'google' and region and region not in COUNTRY_WORDSTAT:
+        fail(422, 'Для Google выберите страну или оставьте все страны. Старый код региона не подходит для Search Console.')
+    rank_reason = google_console.unavailable(host) if engine == 'google' else live_unavailable(engine)
+    wordstat_reason = wordstat.unavailable()
+    return {
+        'calls': {'yandex': len(keys) if engine == 'yandex' and not rank_reason else 0,
+                  'google': len(keys) if engine == 'google' and not rank_reason else 0,
+                  'wordstat': len(keys) if not wordstat_reason else 0},
+        'available': bool(keys and not wordstat_reason and (engine == 'google' or not rank_reason)),
+        'rank_reason': rank_reason, 'wordstat_reason': wordstat_reason,
+    }
+
+
+@app.post('/api/v1/keyword-measurements/estimate')
+def estimate_measurement(data: Scope):
+    return measurement_plan(*scope_inputs(data))
+
+
+@app.post('/api/v1/keyword-measurements', status_code=202)
+def create_measurement(data: MeasurementRun):
+    scope, keys = scope_inputs(data)
+    plan = measurement_plan(scope, keys)
+    if not keys:
+        fail(422, 'Добавьте хотя бы одну фразу')
+    if not plan['available']:
+        fail(409, plan['wordstat_reason'] or plan['rank_reason'])
+    if not data.approved or data.calls.model_dump() != plan['calls']:
+        fail(409, 'Расход изменился. Обновите оценку и подтвердите его ещё раз.')
+    rank_calls = plan['calls']['yandex']
+    source = SOURCE if data.engine == 'yandex' else google_console.SOURCE
+    if plan['calls']['google']:
+        plan['google_period'] = google_console.period()
+        plan['google_property'] = google_console.property_name()
+    plan['wordstat_region'] = COUNTRY_WORDSTAT.get(data.region, '') if data.engine == 'google' else data.region
+    with db() as con:
+        if rank_calls:
+            con.execute('SELECT pg_advisory_xact_lock(45002)')
+        item = save_scope(con, scope, keys)
+        existing = con.execute('SELECT id,keywords,measurement FROM jobs WHERE project_id=%s AND token=%s', (item['id'], data.token)).fetchone()
+        if existing:
+            if not existing['measurement'] or existing['keywords'] != keys:
+                fail(409, 'Ключ подтверждения уже использован для другого расчёта')
+            return {'id': existing['id'], 'project': with_region_name(item)}
+        if rank_calls:
+            ensure_rank_budget(con, rank_calls)
+        wordstat.reserve(con, data.token, plan['calls']['wordstat'])
+        job = con.execute('''INSERT INTO jobs (id,project_id,mode,source,requests,keywords,token,requested_depth,measurement)
+            VALUES (%s,%s,'live',%s,%s,%s,%s,%s,%s) RETURNING id''',
+                          (uuid4(), item['id'], source, rank_calls, Jsonb(keys), data.token, DEPTH if rank_calls else None, Jsonb(plan))).fetchone()
+    return {**job, 'project': with_region_name(item)}
 
 
 @app.get('/api/v1/projects/{identifier}')
@@ -198,6 +283,13 @@ def estimate(identifier: UUID):
             'live_available': reason is None, 'live_reason': reason, 'depth': DEPTH}
 
 
+def ensure_rank_budget(con, count):
+    reserved = con.execute('''SELECT coalesce(sum(requests), 0) AS total FROM jobs WHERE source=%s
+        AND (finished_at >= now() - interval '24 hours' OR finished_at IS NULL)''', (SOURCE,)).fetchone()['total']
+    if count + reserved > limit():
+        fail(409, 'Недостаточно вызовов Yandex Search API в лимите за 24 часа')
+
+
 @app.post('/api/v1/projects/{identifier}/jobs', status_code=202)
 def create_job(identifier: UUID, data: Run):
     with db() as con:
@@ -218,10 +310,7 @@ def create_job(identifier: UUID, data: Run):
                 fail(409, reason)
             if not data.approved or count > data.max_requests:
                 fail(409, 'Подтвердите рассчитанное число платных вызовов')
-            reserved = con.execute('''SELECT coalesce(sum(requests), 0) AS total FROM jobs WHERE source=%s
-                AND (finished_at >= now() - interval '24 hours' OR finished_at IS NULL)''', (SOURCE,)).fetchone()['total']
-            if count + reserved > limit():
-                fail(409, 'Недостаточно вызовов в лимите за 24 часа')
+            ensure_rank_budget(con, count)
         return con.execute('''INSERT INTO jobs (id,project_id,mode,source,requests,keywords,token,requested_depth)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
                            (uuid4(), identifier, data.mode, source, count, Jsonb(row['keywords']), data.token,
@@ -249,6 +338,38 @@ def job_history(identifier: UUID, mode: ReportMode = 'live'):
         return con.execute('''SELECT id, mode, source, status, created_at, finished_at, requested_depth FROM jobs
             WHERE project_id=ANY(%s) AND source=%s ORDER BY created_at DESC, id DESC LIMIT 50''',
                            (history_profiles(con, identifier), SOURCES[mode])).fetchall()
+
+
+@app.get('/api/v1/projects/{identifier}/measurements')
+def project_measurements(identifier: UUID, job_id: UUID | None = None):
+    with db() as con:
+        item = project(con, identifier)
+        profiles = history_profiles(con, identifier)
+        fields = 'id, status, source, created_at, finished_at, requested_depth, keywords, measurement, error'
+        history = con.execute(f'''SELECT {fields} FROM jobs WHERE project_id=ANY(%s) AND measurement IS NOT NULL
+            ORDER BY created_at DESC, id DESC LIMIT 30''', (profiles,)).fetchall()
+        if job_id:
+            run = con.execute(f'SELECT {fields} FROM jobs WHERE id=%s AND project_id=ANY(%s) AND measurement IS NOT NULL',
+                              (job_id, profiles)).fetchone() or fail(404, 'Расчёт не найден в профиле')
+        else:
+            run = history[0] if history else None
+        if not run:
+            return {'history': [], 'run': None, 'rows': []}
+        snapshots = {snap['keyword']: snap for snap in con.execute('SELECT * FROM snapshots WHERE job_id=%s', (run['id'],))}
+    google = run['source'] == google_console.SOURCE
+    rows = []
+    for rank in report(item['domain'], run['keywords'], snapshots, requested_depth=run['requested_depth'])['rows']:
+        key = rank['keyword']
+        snapshot = snapshots.get(key, {})
+        metrics = snapshot.get('metrics') or {}
+        position = metrics.get('google_position') if google else rank['rank']
+        state = rank['state']
+        if google and state not in ('error', 'no_snapshot'):
+            state = 'ranked' if position is not None else 'no_google_data'
+        rows.append({'keyword': key, 'position': position, 'position_state': state, 'position_error': snapshot.get('error'),
+                     'wordstat_count': metrics.get('wordstat_count'), 'wordstat_error': metrics.get('wordstat_error'),
+                     'observed_at': snapshot.get('observed_at')})
+    return {'history': [{key: row[key] for key in ('id', 'created_at', 'status')} for row in history], 'run': run, 'rows': rows}
 
 
 @app.get('/api/v1/projects/{identifier}/report')

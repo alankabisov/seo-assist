@@ -147,19 +147,37 @@ def request(method, body):
         raise HTTPException(502, 'Некорректный JSON Wordstat.') from None
 
 
+def parameters(phrase, device, region):
+    body = {'folderId': os.environ['YANDEX_CLOUD_FOLDER_ID'].strip(), 'phrase': phrase,
+            'devices': [f'DEVICE_{device.upper()}']}
+    if region:
+        body['regions'] = [str(int(region))]
+    return body
+
+
+def top_requests(body, count):
+    raw = request('topRequests', {**body, 'numPhrases': str(count)})
+    if raw and not any(key in raw for key in ('totalCount', 'results', 'associations')):
+        raise ValueError('Missing top requests fields')
+    return Top.model_validate(raw)
+
+
+def frequency(phrase, device, region):
+    if reason := unavailable():
+        raise HTTPException(409, reason)
+    try:
+        return top_requests(parameters(phrase, device, region), 1).totalCount
+    except (ValueError, OverflowError):
+        raise HTTPException(502, 'Ответ Wordstat не соответствует формату отчёта.') from None
+
+
 def collect(data):
     now = datetime.now(timezone.utc)
-    body = {'folderId': os.environ['YANDEX_CLOUD_FOLDER_ID'].strip(), 'phrase': data.phrase,
-            'devices': [f'DEVICE_{data.device.upper()}']}
-    if data.region:
-        body['regions'] = [str(int(data.region))]
+    body = parameters(data.phrase, data.device, data.region)
     context = {'report': data.report, 'phrase': data.phrase}
     try:
         if data.report == 'phrases':
-            raw = request('topRequests', {**body, 'numPhrases': '50'})
-            if raw and not any(key in raw for key in ('totalCount', 'results', 'associations')):
-                raise ValueError
-            top = Top.model_validate(raw)
+            top = top_requests(body, 50)
             result = {'total_count': top.totalCount, 'top': top.results, 'similar': top.associations}
         elif data.report == 'dynamics':
             start = now.date().replace(year=now.year - 1, day=1)

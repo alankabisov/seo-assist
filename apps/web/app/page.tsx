@@ -1,9 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, ChartBar, ChartLineUp, Check, CircleHalf, Crosshair, DownloadSimple, FileText, FolderSimple, GlobeHemisphereEast, House, LinkSimple, List, MagnifyingGlass, Moon, Plugs, Plus, Scan, SlidersHorizontal, Sparkle, SquaresFour, Sun, Target, X } from '@phosphor-icons/react';
+import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, ChartBar, ChartLineUp, CircleHalf, Crosshair, DownloadSimple, FileText, FolderSimple, GlobeHemisphereEast, House, LinkSimple, List, MagnifyingGlass, Moon, Plugs, Plus, Scan, SlidersHorizontal, Sparkle, SquaresFour, Sun, Target, X } from '@phosphor-icons/react';
 import Overview, { engineName, type Project, type Report, type Section } from './overview';
 import Backlinks from './backlinks';
+import KeywordMeasurements, { MeasurementEstimate, useMeasurementEstimate, type Estimate, type MeasurementScope } from './keyword-measurements';
 import Wordstat, { type WordstatStatus } from './wordstat';
 
 const groups = [
@@ -19,7 +20,7 @@ const planned: Partial<Record<Section, { text: string; source: string; detail: s
 };
 const states: Record<string, string> = { ranked: 'В выдаче', outside_top_10: 'Вне топ 10', not_in_returned_depth: 'Не найден в полученной выдаче', no_results: 'API не нашёл результатов', no_snapshot: 'Нет среза', error: 'Не собрано' };
 const sources = { live: 'Yandex Search API', archive: 'Архив XMLRiver' };
-type Integration = { yandex_search: boolean; yandex_search_reason: string | null; daily_request_cap: number; google_competitor_reason: string; wordstat: WordstatStatus };
+type Integration = { yandex_search: boolean; yandex_search_reason: string | null; daily_request_cap: number; google_competitor_reason: string; google_search_console: boolean; wordstat: WordstatStatus };
 type Job = { id: string; status: string; completed?: number; keywords: string[]; error?: string };
 type Region = { id: string; name: string };
 type PastJob = Pick<Job, 'id' | 'status'> & { created_at: string; requested_depth: number | null };
@@ -44,7 +45,7 @@ function parseKeywords(raw: string) {
 
 function profileName(project: Project) {
   const region = project.region_name ?? (project.region ? `Регион ${project.region}` : 'Без региона');
-  return `${engineName(project.engine)} · ${region} · ${project.device === 'mobile' ? 'Мобильные' : 'Компьютеры'}`;
+  return `${engineName(project.engine)} · ${region} · ${project.device === 'all' ? 'Все устройства' : project.device === 'mobile' ? 'Мобильные' : 'Компьютеры'}`;
 }
 
 function ProjectPicker({ project, projects, onSelect, disabled, domainOnly = false }: { project: Project; projects: Project[]; onSelect: (project: Project) => void; disabled: boolean; domainOnly?: boolean }) {
@@ -86,12 +87,15 @@ export default function Page() {
   const [pageNumber, setPageNumber] = useState(0);
   const [detail, setDetail] = useState<Report['rows'][number]>();
   const [domain, setDomain] = useState('');
+  const [engine, setEngine] = useState('yandex');
+  const [measurementId, setMeasurementId] = useState<string>();
+  const [countries, setCountries] = useState<Region[]>([]);
   const [addingProfile, setAddingProfile] = useState(false);
   const [terms, setTerms] = useState('');
   const [region, setRegion] = useState('');
   const [regions, setRegions] = useState<Region[]>([]);
   const [regionError, setRegionError] = useState(false);
-  const [device, setDevice] = useState('desktop');
+  const [device, setDevice] = useState('all');
   const [importValue, setImportValue] = useState('');
   const startingJob = useRef(false);
   const createDialog = useRef<HTMLDialogElement>(null);
@@ -103,6 +107,14 @@ export default function Page() {
   const settledJob = jobActive ? undefined : job?.id;
   const requestCount = project?.keywords.length ?? 0;
   const reportQuery = `mode=${mode}${historyId ? `&job_id=${historyId}` : ''}`;
+  const regionText = region.trim();
+  const exactRegions = regions.filter(item => item.name.toLowerCase() === regionText.toLowerCase());
+  const regionId = engine === 'google' || /^\d{0,10}$/.test(regionText) ? regionText :
+    regionText.match(/ \((\d{1,10})\)$/)?.[1] ?? (exactRegions.length === 1 ? exactRegions[0].id : undefined);
+  const draft = domain.trim() && regionId !== undefined ? { domain, engine, region: regionId, device, keywords: parseKeywords(terms) } : undefined;
+  const importDraft = project ? { ...project, keywords: parseKeywords(importValue) } : undefined;
+  const createEstimate = useMeasurementEstimate(api, draft);
+  const importEstimate = useMeasurementEstimate(api, importDraft);
 
   function go(target: Section) {
     setSection(target); setMobileOpen(false); setFilter(''); setGap(''); setPageNumber(0);
@@ -132,8 +144,15 @@ export default function Page() {
   }, [inWorkspace]);
 
   useEffect(() => {
+    if (engine !== 'google') return;
+    let stale = false;
+    api<Region[]>('/search-countries').then(values => { if (!stale) setCountries(values); }).catch(() => { if (!stale) setRegionError(true); });
+    return () => { stale = true; };
+  }, [engine]);
+
+  useEffect(() => {
     const q = region.trim();
-    if (!q || /\(\d+\)$/.test(q)) return;
+    if (engine !== 'yandex' || !q || /\(\d+\)$/.test(q)) return;
     let stale = false;
     const timer = setTimeout(() => {
       api<Region[]>(`/search-regions?q=${encodeURIComponent(q)}`).then(items => {
@@ -141,7 +160,7 @@ export default function Page() {
       }).catch(() => { if (!stale) setRegionError(true); });
     }, 160);
     return () => { stale = true; clearTimeout(timer); };
-  }, [region]);
+  }, [engine, region]);
 
   const refreshReport = useCallback(async () => {
     if (!projectId) return;
@@ -179,18 +198,33 @@ export default function Page() {
   }, [job?.id, jobActive]);
   function openProject(value = '', addProfile = false) {
     setDomain(value); setAddingProfile(addProfile); setTerms(''); setRegion(''); setRegions([]); setRegionError(false);
-    setDevice('desktop'); setFormError(''); createDialog.current?.showModal();
+    setEngine('yandex'); setDevice('all'); setFormError(''); createDialog.current?.showModal();
+  }
+  function submitMeasurement(event: React.FormEvent) {
+    return ((event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value === 'measure';
+  }
+  async function startMeasurement(scope: MeasurementScope, estimate?: Estimate) {
+    if (!estimate?.available) throw new Error('Дождитесь оценки вызовов и проверьте настройки источников.');
+    const value = await api<{ id: string; project: Project }>('/keyword-measurements', {
+      ...scope, approved: true, calls: estimate.calls, token: crypto.randomUUID(),
+    });
+    setProjects(list => [value.project, ...list.filter(item => item.id !== value.project.id)]);
+    selectProject(value.project); setMeasurementId(value.id); go('projects');
   }
   async function create(event: React.FormEvent) {
-    event.preventDefault(); setFormError('');
-    const text = region.trim();
-    const exact = regions.filter(item => item.name.toLowerCase() === text.toLowerCase());
-    const regionId = /^\d{0,10}$/.test(text) ? text : text.match(/ \((\d{1,10})\)$/)?.[1] ?? (exact.length === 1 ? exact[0].id : undefined);
-    if (regionId === undefined) { setFormError('Выберите регион из подсказок, введите его код или оставьте поле пустым.'); return; }
+    event.preventDefault(); if (pending) return;
+    setFormError('');
+    if (!draft) { setFormError('Укажите домен и выберите регион или оставьте его пустым.'); return; }
     setPending(true);
     try {
-      const value = await api<Project>('/projects', { domain, keywords: parseKeywords(terms), device, region: regionId });
-      setProjects(list => [value, ...list.filter(item => item.id !== value.id)]); selectProject(value); createDialog.current?.close(); if (section !== 'wordstat') go('projects');
+      if (submitMeasurement(event)) {
+        await startMeasurement(draft, createEstimate.estimate);
+      } else {
+        const value = await api<Project>('/projects', draft);
+        setProjects(list => [value, ...list.filter(item => item.id !== value.id)]); selectProject(value);
+        if (section !== 'wordstat') go('projects');
+      }
+      createDialog.current?.close();
     } catch (e) { setFormError((e as Error).message); } finally { setPending(false); }
   }
   function selectProject(value: Project) { setProject(value); setError(''); setJob(undefined); setHistoryId(''); setMode(value.engine === 'yandex' ? 'live' : 'archive'); setPageNumber(0); setGap(''); }
@@ -199,11 +233,16 @@ export default function Page() {
     setProject(current => current?.id === value.id ? value : current);
     setProjects(list => list.map(item => item.id === value.id ? value : item));
   }
+  function openImport(terms = '') {
+    setImportValue(terms); setFormError(''); importDialog.current?.showModal();
+  }
   async function importTerms(event: React.FormEvent) {
-    event.preventDefault(); if (!projectId) return;
+    event.preventDefault(); if (!projectId || !importDraft || pending) return;
     setPending(true); setFormError('');
     try {
-      await saveKeywords(projectId, parseKeywords(importValue)); importDialog.current?.close();
+      if (submitMeasurement(event)) await startMeasurement(importDraft, importEstimate.estimate);
+      else await saveKeywords(projectId, importDraft.keywords);
+      importDialog.current?.close();
     } catch (e) { setFormError((e as Error).message); } finally { setPending(false); }
   }
   async function startJob() {
@@ -240,7 +279,7 @@ export default function Page() {
       <header className="topbar"><div className="crumb"><button className="iconButton menuToggle" onClick={() => setMobileOpen(!mobileOpen)} aria-label="Меню" aria-expanded={mobileOpen}><List size={22}/></button><GlobeHemisphereEast className="crumbIcon" size={19}/><span className="crumbBase">Пространство</span><span className="slash">/</span><strong>{current.title}</strong></div><div className="topActions"><button aria-label="Поиск по разделам" className="quickSearch" onClick={() => { setSearch(''); searchDialog.current?.showModal(); }}><MagnifyingGlass size={18}/><span>Поиск</span><kbd>⌘ K</kbd></button>{(table || section === 'links' || section === 'audit') && <span className="demoBadge"><i/> {table ? sources[mode] : section === 'audit' ? 'HTTP и HTML' : 'Ссылочные данные'}</span>}<button className="primary newProject" aria-label="Новый проект" onClick={() => openProject()}><Plus size={18}/> <span>Новый проект</span></button></div></header>
       <main id="main" className="main" tabIndex={-1}>
         {section === 'overview' ? <Overview go={go} openProject={openProject}/> : <>
-          <div className="pageTitle"><span className="tile purple"><current.Icon size={21}/></span><div><h1>{current.title}</h1><p>{plannedItem?.text ?? (section === 'projects' ? 'Выберите домен и профиль поиска, чтобы настроить запросы и проверить позиции.' : section === 'competitors' ? 'Пересечение доменов по одному набору поисковых наблюдений.' : section === 'links' ? 'Изучайте ссылки, сравнивайте наблюдаемые профили и проверяйте страницы доноров.' : section === 'audit' ? 'Запустите обход и проверьте технические замечания, их доказательства и покрытие.' : section === 'wordstat' ? 'Проверяйте спрос в Яндексе, находите похожие запросы и добавляйте нужные фразы в проект.' : section === 'integrations' ? 'Статус источников и ограничения локальной среды.' : section === 'settings' ? 'Настройки рабочего пространства и ограничения сбора.' : 'Наблюдения в рамках выбранного проекта и контекста поиска.')}</p></div></div>
+          <div className="pageTitle"><span className="tile purple"><current.Icon size={21}/></span><div><h1>{current.title}</h1><p>{plannedItem?.text ?? (section === 'projects' ? 'Добавьте домен, поисковик, регион и фразы. Позиции и частотность сохраняются в одном расчёте.' : section === 'competitors' ? 'Пересечение доменов по одному набору поисковых наблюдений.' : section === 'links' ? 'Изучайте ссылки, сравнивайте наблюдаемые профили и проверяйте страницы доноров.' : section === 'audit' ? 'Запустите обход и проверьте технические замечания, их доказательства и покрытие.' : section === 'wordstat' ? 'Проверяйте спрос в Яндексе, находите похожие запросы и добавляйте нужные фразы в проект.' : section === 'integrations' ? 'Статус источников и ограничения локальной среды.' : section === 'settings' ? 'Настройки рабочего пространства и ограничения сбора.' : 'Наблюдения в рамках выбранного проекта и контекста поиска.')}</p></div></div>
           {error && !plannedItem && <div className="error" role="alert">{error}<button className="iconButton" aria-label="Скрыть сообщение" onClick={() => setError('')}><X size={17}/></button></div>}
           {(section === 'links' || section === 'audit') && (project ? <>
             <div className="panel projectScope"><ProjectPicker {...{ project, projects }} onSelect={selectProject} disabled={pending} domainOnly/></div>
@@ -249,18 +288,19 @@ export default function Page() {
           {section === 'wordstat' && <Wordstat status={integration?.wordstat} request={api} project={project} importKeywords={saveKeywords} onIntegrations={() => go('integrations')} renderProjectPicker={saving => project ? <ProjectPicker {...{ project, projects }} onSelect={selectProject} disabled={pending || saving}/> : <button className="secondary" onClick={() => openProject()}>Создать проект для фраз</button>}/>}
           {section === 'keywords' && <div className="panel projectScope"><button className="textButton" onClick={() => go('wordstat')}>Исследовать спрос в Wordstat <ArrowRight size={16}/></button></div>}
           {plannedItem ? <section className="panel empty"><span className="tile purple"><current.Icon size={23}/></span><h2>{plannedItem.source}</h2><p>{plannedItem.detail}</p><button className="secondary" onClick={() => go(section === 'niches' ? 'wordstat' : 'integrations')}>{section === 'niches' ? 'Открыть Wordstat' : 'Статус интеграций'} <ArrowRight size={17}/></button></section> : null}
-          {section === 'integrations' && <div className="integrationList">{[['Yandex Search API', integration ? integration.yandex_search ? 'Настроен' : 'Недоступен' : 'Статус неизвестен', integration?.yandex_search_reason ?? 'Официальная выдача API по выбранным фразам. Не является копией выдачи Яндекса в браузере.'], ['Позиции конкурентов Google', 'Недоступны', integration?.google_competitor_reason ?? 'GSC показывает только данные сайтов, доступных владельцу.'], ['Wordstat', integration ? integration.wordstat.available ? 'Настроен' : 'Недоступен' : 'Статус неизвестен', integration?.wordstat.reason ?? 'Популярные и похожие фразы, динамика и география спроса.'], ['SE Ranking Data API', 'Ссылки', 'Проверить настройки и бюджет можно в разделе ссылок.'], ['OpenAI / Yandex AI Studio', 'Не реализованы', 'Панель запросов и наблюдения на поверхности API.']].map(([title, status, text]) => <section className="panel integration" key={title}><div><h2>{title}</h2><p>{text}</p>{title === 'Wordstat' && <button className="textButton" onClick={() => go('wordstat')}>Открыть Wordstat <ArrowRight size={16}/></button>}</div><span className="miniBadge">{status}</span></section>)}</div>}
+          {section === 'integrations' && <div className="integrationList">{[['Yandex Search API', integration ? integration.yandex_search ? 'Настроен' : 'Недоступен' : 'Статус неизвестен', integration?.yandex_search_reason ?? 'Официальная выдача API по выбранным фразам. Не является копией выдачи Яндекса в браузере.'], ['Google Search Console', integration ? integration.google_search_console ? 'Настроена' : 'Не настроена' : 'Статус неизвестен', 'Средняя позиция подтверждённого сайта по запросу. Не проверяет текущую выдачу.'], ['Позиции конкурентов Google', 'Недоступны', integration?.google_competitor_reason ?? 'GSC показывает только данные сайтов, доступных владельцу.'], ['Wordstat', integration ? integration.wordstat.available ? 'Настроен' : 'Недоступен' : 'Статус неизвестен', integration?.wordstat.reason ?? 'Популярные и похожие фразы, динамика и география спроса.'], ['SE Ranking Data API', 'Ссылки', 'Проверить настройки и бюджет можно в разделе ссылок.'], ['OpenAI / Yandex AI Studio', 'Не реализованы', 'Панель запросов и наблюдения на поверхности API.']].map(([title, status, text]) => <section className="panel integration" key={title}><div><h2>{title}</h2><p>{text}</p>{title === 'Wordstat' && <button className="textButton" onClick={() => go('wordstat')}>Открыть Wordstat <ArrowRight size={16}/></button>}</div><span className="miniBadge">{status}</span></section>)}</div>}
           {section === 'settings' && <div className="integrationList"><section className="panel integration"><div><h2>Оформление</h2><p>Предпочтение сохраняется в этом браузере.</p></div><button className="secondary" onClick={toggleTheme}>{dark ? <Sun size={17}/> : <CircleHalf size={17}/>} {dark ? 'Светлая тема' : 'Тёмная тема'}</button></section><section className="panel integration"><div><h2>Лимит Yandex Search API</h2><p>Вызовов за скользящие 24 часа с консервативным резервированием.</p></div><span className="miniBadge">{integration?.daily_request_cap ?? 'Неизвестно'}</span></section></div>}
           {table && <>
             {!project ? projectsLoading ? <div className="skeleton" role="status" aria-label="Загрузка проектов"/> : <section className="panel empty"><span className="tile purple"><FolderSimple size={23}/></span><h2>Добавьте свой первый домен</h2><p>Настройте поисковый профиль и добавьте фразы, по которым хотите проверить позиции сайта.</p><button className="primary" onClick={() => openProject()}>Новый проект</button></section> : <>
               <div className="panel projectScope">
                 <div className="projectScopeRow"><ProjectPicker {...{ project, projects }} onSelect={selectProject} disabled={pending}/>{section === 'projects' && <button className="secondary" onClick={() => openProject(project.domain, true)}><Plus size={17}/> Добавить профиль</button>}</div>
                 <div className="scopeActions">
-                  <button className="secondary" onClick={() => { setImportValue(''); setFormError(''); importDialog.current?.showModal(); }}><Plus size={17}/> Импорт фраз</button>
-                  {project.engine === 'yandex' && <button className="primary" aria-describedby="rank-check-note" disabled={!requestCount || jobActive || pending || !integration?.yandex_search} onClick={startJob}>Проверить позиции{requestCount > 0 && ` · запросов: ${requestCount}`} <ArrowRight size={16}/></button>}
+                  <button className="secondary" onClick={() => openImport()}><Plus size={17}/> Добавить фразы</button>
+                  {section === 'projects' ? <button className="primary" disabled={!requestCount || pending} onClick={() => openImport(project.keywords.join('\n'))}>Рассчитать сохранённые фразы <ArrowRight size={16}/></button> : project.engine === 'yandex' && <button className="primary" aria-describedby="rank-check-note" disabled={!requestCount || jobActive || pending || !integration?.yandex_search} onClick={startJob}>Проверить позиции{requestCount > 0 && ` · запросов: ${requestCount}`} <ArrowRight size={16}/></button>}
                 </div>
-                <p className="rankCheckNote" id="rank-check-note">{liveReason || (!integration ? 'Проверяем подключение к Yandex Search API.' : requestCount ? 'Один платный вызов Yandex Search API на фразу. Дополнительные страницы не запрашиваются.' : 'Добавьте хотя бы одну фразу для проверки.')}</p>
+                {section !== 'projects' && <p className="rankCheckNote" id="rank-check-note">{liveReason || (!integration ? 'Проверяем подключение к Yandex Search API.' : requestCount ? 'Один платный вызов Yandex Search API на фразу. Дополнительные страницы не запрашиваются.' : 'Добавьте хотя бы одну фразу для проверки.')}</p>}
               </div>
+              {section === 'projects' ? <KeywordMeasurements key={`${project.id}:${measurementId ?? ''}`} project={project} request={api}/> : <>
               {job && <div className="statusLine" role="status"><span>{job.status === 'queued' ? 'В очереди' : job.status === 'running' ? `Проверено: ${job.completed ?? 0} из ${job.keywords.length}` : job.status === 'done' ? 'Проверка завершена.' : job.status === 'cancelled' ? 'Проверка отменена.' : (job.error || 'Проверка не завершена.')}</span>{jobActive && <button className="secondary" onClick={() => api(`/jobs/${job.id}/cancel`, {}).catch(e => setError(e.message))}>Отменить</button>}</div>}
               <section className="panel reportPanel" aria-busy={reportLoading}>
                 <div className="panelHead"><div><h2>{section === 'competitors' ? 'Пересечение в топ 10' : 'Запросы и позиции'}</h2><p>{report ? `Покрытие: ${report.covered} из ${report.total}${report.job_id && report.requested_depth ? ` · глубина до ${report.requested_depth}` : ''}` : 'Подготовка отчёта'}</p></div>{report && <a className="secondary" href={`/api/v1/projects/${project.id}/export?${report.job_id && mode === 'live' ? `mode=live&job_id=${report.job_id}` : reportQuery}`}><DownloadSimple size={17}/> CSV позиций</a>}</div>
@@ -273,24 +313,33 @@ export default function Page() {
                   {(section !== 'competitors' || gap) && <><div className="tableTools"><label className="tableSearch"><MagnifyingGlass size={17}/><input aria-label="Фильтр запросов" value={filter} onChange={event => { setFilter(event.target.value); setPageNumber(0); }} placeholder="Фильтр запросов"/></label>{gap && <button className="secondary" onClick={() => setGap('')}>Gap: {gap} <X size={15}/></button>}</div><div className="tableScroll"><table><thead><tr><th>Запрос</th><th><button className="textButton" onClick={() => setSort(sort === 'asc' ? 'desc' : 'asc')}>Позиция {sort === 'desc' ? <ArrowUp size={14}/> : <ArrowDown size={14}/>}</button></th><th>Статус</th><th>Наблюдение</th></tr></thead><tbody>{filtered.slice(shownPage * 12, (shownPage + 1) * 12).map(row => <tr key={row.keyword}><td><button className="textButton" onClick={() => { setDetail(row); detailDialog.current?.showModal(); }}>{row.keyword}</button></td><td>{row.rank ?? '—'}</td><td>{positionStatus(row, report.requested_depth)}{report.requested_depth && row.returned_depth !== null ? ` · результатов: ${row.returned_depth} из ${report.requested_depth}` : ''}</td><td>{row.observed_at ? new Date(row.observed_at).toLocaleString('ru') : '—'}</td></tr>)}</tbody></table></div>{!filtered.length && <p className="tableEmpty">{gap ? 'Нет запросов, где конкурент виден, а проект вне топ 10.' : 'Нет запросов по текущему фильтру. Добавьте семантику или измените фильтр.'}</p>}{lastPage > 0 && <div className="tableTools"><button className="secondary" disabled={shownPage === 0} onClick={() => setPageNumber(shownPage - 1)}>Назад</button><span>{shownPage + 1} / {lastPage + 1}</span><button className="secondary" disabled={shownPage === lastPage} onClick={() => setPageNumber(shownPage + 1)}>Дальше</button></div>}</>}
                 </>}
               </section>
+              </>}
             </>}
           </>}
         </>}
         <footer className="footer"><span>Findflare · Поисковая аналитика</span><button className="textButton" onClick={() => go('integrations')}>Источники данных <ArrowUpRight size={14}/></button></footer>
       </main>
     </div>
-    <dialog ref={createDialog}><form onSubmit={create}>
+    <dialog ref={createDialog} onClose={() => setTerms('')}><form onSubmit={create}>
       <DialogHead title={addingProfile ? 'Новый профиль поиска' : 'Новый проект'} close={() => createDialog.current?.close()}/>
       <p>Если такой профиль уже есть, откроется он. Новые фразы добавятся к сохранённым.</p>
       <label>Домен<input required readOnly={addingProfile} maxLength={2048} value={domain} onChange={event => setDomain(event.target.value)} placeholder="example.ru"/></label>
-      <label>Регион поиска в Яндексе<input list="search-regions" autoComplete="off" maxLength={160} aria-describedby="region-hint" value={region} onChange={event => { setRegion(event.target.value); setRegions([]); setRegionError(false); }} placeholder="Название или код региона"/></label>
-      <datalist id="search-regions">{regions.map(item => <option key={item.id} value={`${item.name} (${item.id})`}/>)}</datalist>
-      <p className="rankCheckNote" id="region-hint" role="status">{regionError ? 'Подсказки недоступны. Можно ввести код региона.' : 'Если оставить поле пустым, Яндекс использует регион по умолчанию.'}</p>
-      <label>Устройство<select value={device} onChange={event => setDevice(event.target.value)}><option value="desktop">Компьютеры</option><option value="mobile">Мобильные</option></select></label>
+      <label>Поисковик<select value={engine} onChange={event => { setEngine(event.target.value); setRegion(''); setRegions([]); setRegionError(false); }}><option value="yandex">Яндекс</option><option value="google">Google</option></select></label>
+      {engine === 'google' ? <label>Страна<select value={region} onChange={event => setRegion(event.target.value)}><option value="">Все страны</option>{countries.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label> : <>
+        <label>Регион<input list="search-regions" autoComplete="off" maxLength={160} aria-describedby="region-hint" value={region} onChange={event => { setRegion(event.target.value); setRegions([]); setRegionError(false); }} placeholder="Название или код региона"/></label>
+        <datalist id="search-regions">{regions.map(item => <option key={item.id} value={`${item.name} (${item.id})`}/>)}</datalist>
+      </>}
+      <p className="rankCheckNote" id="region-hint" role="status">{engine === 'google' ? (regionError ? 'Не удалось загрузить список стран.' : 'Search Console поддерживает страны, но не города. Частотность берём из Яндекс Wordstat.') : regionError ? 'Подсказки недоступны. Можно ввести код региона.' : 'Без региона позиции проверяются с настройками API по умолчанию, а Wordstat использует все регионы.'}</p>
+      <label>Устройства<select value={device} onChange={event => setDevice(event.target.value)}><option value="all">Все устройства</option><option value="desktop">Компьютеры</option><option value="mobile">Мобильные</option></select></label>
+      {engine === 'yandex' && device === 'all' && <p className="rankCheckNote">Wordstat учитывает все устройства. Для позиции используется выдача API без отдельного мобильного профиля.</p>}
       <label>Ключевые фразы<textarea value={terms} onChange={event => setTerms(event.target.value)} placeholder="Одна фраза на строку" rows={4}/></label>
-      {formError && <p className="formError" role="alert">{formError}</p>}<button className="primary" disabled={pending}>{pending ? 'Сохраняем…' : 'Сохранить профиль'} <ArrowRight size={17}/></button>
+      <MeasurementEstimate {...createEstimate}/>
+      {formError && <p className="formError" role="alert">{formError}</p>}
+      <div className="scopeActions"><button className="secondary" type="submit" value="save" disabled={pending}>Только сохранить</button><button className="primary" type="submit" value="measure" disabled={pending || !createEstimate.estimate?.available}>{pending ? 'Сохраняем…' : 'Сохранить и рассчитать'} <ArrowRight size={17}/></button></div>
     </form></dialog>
-    <dialog ref={importDialog}><form onSubmit={importTerms}><DialogHead title="Импорт фраз" close={() => importDialog.current?.close()}/><p>Вставьте фразы по одной на строку или загрузите CSV из одной колонки без заголовка.</p><label>Файл UTF‑8<input type="file" accept=".csv,.txt" onChange={async event => { const file = event.target.files?.[0]; if (!file) return; if (file.size > 65000) { setFormError('Файл слишком большой'); return; } const raw = await file.text(); setImportValue(raw.replace(/^\uFEFF/, '').split(/\r?\n/).map(line => line.startsWith('"') && line.endsWith('"') ? line.slice(1, -1).replaceAll('""', '"') : line).join('\n')); setFormError(''); }}/></label><label>Ключевые фразы<textarea value={importValue} onChange={event => setImportValue(event.target.value)} rows={6} required/></label>{formError && <p className="formError" role="alert">{formError}</p>}<button className="primary" disabled={pending}>Импортировать <Check size={17}/></button></form></dialog>
+    <dialog ref={importDialog} onClose={() => setImportValue('')}><form onSubmit={importTerms}><DialogHead title="Добавить и рассчитать фразы" close={() => importDialog.current?.close()}/><p>Вставьте фразы по одной на строку или загрузите CSV из одной колонки без заголовка.</p>{project && <p className="rankCheckNote">{project.domain} · {profileName(project)}</p>}<label>Файл UTF‑8<input type="file" accept=".csv,.txt" onChange={async event => { const file = event.target.files?.[0]; if (!file) return; if (file.size > 65000) { setFormError('Файл слишком большой'); return; } const raw = await file.text(); setImportValue(raw.replace(/^\uFEFF/, '').split(/\r?\n/).map(line => line.startsWith('"') && line.endsWith('"') ? line.slice(1, -1).replaceAll('""', '"') : line).join('\n')); setFormError(''); }}/></label><label>Ключевые фразы<textarea value={importValue} onChange={event => setImportValue(event.target.value)} rows={6} required/></label>
+      <MeasurementEstimate {...importEstimate}/>{formError && <p className="formError" role="alert">{formError}</p>}<div className="scopeActions"><button className="secondary" type="submit" value="save" disabled={pending}>Только сохранить</button><button className="primary" type="submit" value="measure" disabled={pending || !importEstimate.estimate?.available}>Сохранить и рассчитать <ArrowRight size={17}/></button></div>
+    </form></dialog>
     <dialog ref={detailDialog}><DialogHead title={detail?.keyword ?? 'Срез выдачи'} close={() => detailDialog.current?.close()}/>{detail && <><p>{positionStatus(detail, report?.requested_depth)} · {sources[mode]}{report?.requested_depth && detail.returned_depth !== null ? ` · результатов: ${detail.returned_depth} из ${report.requested_depth}` : ''}</p>{detail.error && <p>{detail.error}</p>}<ol className="evidence">{detail.results.map(result => <li key={`${result.rank}-${result.url}`} value={result.rank}><strong>{result.title || result.host}</strong><small>{result.url}</small>{result.snippet && <p>{result.snippet}</p>}</li>)}</ol></>}</dialog>
     <dialog ref={searchDialog}><DialogHead title="Поиск по разделам" close={() => searchDialog.current?.close()}/><label className="tableSearch"><MagnifyingGlass size={18}/><input aria-label="Название раздела" autoFocus value={search} onChange={event => setSearch(event.target.value)} placeholder="Например, позиции"/></label><div className="searchResults">{pages.filter(item => item.title.toLowerCase().includes(search.toLowerCase())).map(({ id, title, Icon }) => <button key={id} onClick={() => { searchDialog.current?.close(); go(id); }}><Icon size={19}/>{title}<ArrowRight size={16}/></button>)}{!pages.some(item => item.title.toLowerCase().includes(search.toLowerCase())) && <p>Раздел не найден.</p>}</div></dialog>
   </div>;
