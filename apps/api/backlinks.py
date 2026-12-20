@@ -206,7 +206,7 @@ def report(identifier: UUID, report: Report = 'summary', target: Annotated[str, 
         writer.writerow(columns)
         writer.writerows([csv_cell(str(values[k])) if values.get(k) is not None else '' for k in columns]
                          for entry in shown for values in [{**entry, 'provider': name, 'fetched_at': cached['fetched_at']}])
-        return Response('\ufeff' + output.getvalue(), media_type='text/csv', headers={'Content-Disposition': 'attachment; filename=findflare-links.csv'})
+        return Response('\ufeff' + output.getvalue(), media_type='text/csv', headers={'Content-Disposition': 'attachment; filename=seo-assist-links.csv'})
     return {**meta, 'status': 'partial' if result['partial'] else 'saved', 'fetched_at': cached['fetched_at'], 'fresh': cached['fresh'],
             'loaded': len(result['items']), 'received': result['received'], 'filtered': len(rows), 'items': shown,
             'next_offset': offset + limit if offset + limit < len(rows) else None,
@@ -434,7 +434,7 @@ def audit_export(identifier: UUID, run_id: Annotated[int, Query(ge=1, le=2**63-1
     technical = (report['result'] or {}).get('technical')
     if not technical or report['status'] != 'done':
         raise HTTPException(409, 'В этом обходе нет сохранённого технического аудита')
-    headers = {'Content-Disposition': f'attachment; filename="findflare-audit-{run_id}-v{technical["version"]}.{format}"',
+    headers = {'Content-Disposition': f'attachment; filename="seo-assist-audit-{run_id}-v{technical["version"]}.{format}"',
                'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
     if format == 'json':
         return Response(json.dumps(report, ensure_ascii=False, default=str), media_type='application/json', headers=headers)

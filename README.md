@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="docs/assets/findflare-mark.png" alt="Findflare falcon compass logo" width="112">
+  <img src="docs/assets/seo-assist-mark.png" alt="SEO Assist falcon compass logo" width="112">
 
-  <h1>Findflare</h1>
+  <h1>SEO Assist</h1>
 
   <p><strong>Know where you rank. See who outranks you. Find what to improve.</strong></p>
 
@@ -9,10 +9,10 @@
   Track rankings, discover competitors, uncover keyword gaps, and analyze backlinks — without losing control of your data or API spend.</p>
 
   <p>
-    <a href="https://github.com/alankabisov/findflare/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/alankabisov/findflare?style=flat-square&amp;logo=github&amp;color=00BFA5"></a>
-    <a href="https://github.com/alankabisov/findflare/forks"><img alt="GitHub forks" src="https://img.shields.io/github/forks/alankabisov/findflare?style=flat-square&amp;logo=github&amp;color=00BFA5"></a>
-    <a href="https://github.com/alankabisov/findflare/issues"><img alt="Open issues" src="https://img.shields.io/github/issues/alankabisov/findflare?style=flat-square"></a>
-    <a href="https://github.com/alankabisov/findflare/commits"><img alt="Last commit" src="https://img.shields.io/github/last-commit/alankabisov/findflare?style=flat-square&amp;color=00BFA5"></a>
+    <a href="https://github.com/alankabisov/seo-assist/stargazers"><img alt="GitHub stars" src="https://img.shields.io/badge/GitHub-Stars-00BFA5?style=flat-square&amp;logo=github"></a>
+    <a href="https://github.com/alankabisov/seo-assist/forks"><img alt="GitHub forks" src="https://img.shields.io/badge/GitHub-Forks-00BFA5?style=flat-square&amp;logo=github"></a>
+    <a href="https://github.com/alankabisov/seo-assist/issues"><img alt="GitHub issues" src="https://img.shields.io/badge/GitHub-Issues-00BFA5?style=flat-square&amp;logo=github"></a>
+    <a href="https://github.com/alankabisov/seo-assist/commits"><img alt="GitHub commits" src="https://img.shields.io/badge/GitHub-Commits-00BFA5?style=flat-square&amp;logo=github"></a>
   </p>
 
   <p>
@@ -33,11 +33,11 @@
 
 ---
 
-## Why Findflare?
+## Why SEO Assist?
 
 SEO shouldn't mean juggling disconnected reports, spreadsheets, and expensive subscriptions just to answer a simple question: **what is stopping my website from growing in search?**
 
-Findflare brings the essentials together in one workspace, from a domain and a set of target keywords to search visibility, competitor insights, keyword gaps, and backlink reports.
+SEO Assist brings the essentials together in one workspace, from a domain and a set of target keywords to search visibility, competitor insights, keyword gaps, and backlink reports.
 
 Built for developers, indie founders, SEO specialists, and small teams who want actionable data, transparent collection costs, and the freedom to run their own tooling.
 
@@ -48,11 +48,11 @@ Built for developers, indie founders, SEO specialists, and small teams who want 
 
 ## Why we built it
 
-Findflare started with a real problem: finding a practical SEO assistant for **[MAIA](https://edumaia.ru)**, an AI tutor that helps students prepare for the Unified State Exam (EGE) and Basic State Exam (OGE).
+SEO Assist started with a real problem: finding a practical SEO assistant for **[MAIA](https://edumaia.ru)**, an AI tutor that helps students prepare for the Unified State Exam (EGE) and Basic State Exam (OGE).
 
 The goal was simple: understand what students search for, see who competes for those searches, and identify where MAIA could grow — without stitching together disconnected tools or paying for features it didn't need.
 
-The search for a better workflow became a product of its own. **Findflare is built on the belief that useful search data should be transparent, actionable, and under your control.**
+The search for a better workflow became a product of its own. **SEO Assist is built on the belief that useful search data should be transparent, actionable, and under your control.**
 
 ## Features
 
@@ -90,8 +90,8 @@ flowchart LR
 **Prerequisites:** Git, Make, and Docker with Docker Compose v2.
 
 ```bash
-git clone https://github.com/alankabisov/findflare.git
-cd findflare
+git clone https://github.com/alankabisov/seo-assist.git
+cd seo-assist
 make up
 make smoke
 ```
@@ -101,12 +101,12 @@ Open **[http://localhost:3000](http://localhost:3000)** in your browser.
 The default configuration needs no API credentials and makes no paid API requests.
 
 > [!IMPORTANT]
-> Findflare is currently a local development application, not a production-ready multi-user SaaS. It binds to the loopback interface and has no multi-user authentication. Do not expose it directly to the public internet.
+> SEO Assist is currently a local development application, not a production-ready multi-user SaaS. It binds to the loopback interface and has no multi-user authentication. Do not expose it directly to the public internet.
 
 <details>
 <summary>Existing installations, ports, health checks, and database migrations</summary>
 
-New installations use the `findflare` Compose project. To upgrade an existing `seo-assist` installation without switching to a new PostgreSQL volume, add `COMPOSE_PROJECT_NAME=seo-assist` to your local `.env` before running `make up`. Keep using the same project name for all Compose commands.
+New installations use the `seo-assist` Compose project. If your existing PostgreSQL data is in the `findflare_pgdata` volume, set `COMPOSE_PROJECT_NAME=findflare` in your local `.env` before running `make up` to keep using that database. Keep the same project name for all Compose commands.
 
 If port 3000 is busy:
 
@@ -141,7 +141,7 @@ The demo uses clearly marked synthetic history. Queries without a demo fixture a
 
 ## Data sources
 
-Findflare separates observation from estimation, and demo data from live data.
+SEO Assist separates observation from estimation, and demo data from live data.
 
 | Source | Use | Status |
 | --- | --- | --- |
@@ -200,7 +200,7 @@ See the [audit guide](docs/audit/README.md) for the test commands, verified prov
 
 ## Architecture
 
-Findflare is designed as a local application with a web interface, an API, and background collection jobs.
+SEO Assist is designed as a local application with a web interface, an API, and background collection jobs.
 
 ```mermaid
 flowchart LR
@@ -259,7 +259,7 @@ make up smoke test-db
 
 ## Project status
 
-Findflare is an evolving local-first product. Rank tracking, keyword and backlink reports, bounded technical audits, and optional lab performance measurements are available.
+SEO Assist is an evolving local-first product. Rank tracking, keyword and backlink reports, bounded technical audits, and optional lab performance measurements are available.
 
 Paid live execution remains unvalidated. The audit does not provide full browser-crawl or enterprise coverage. Wordstat research does not score niches automatically. OAuth authorization and refresh flows, GEO (generative engine optimization), alerts, and SaaS authentication are not implemented yet.
 
@@ -316,15 +316,15 @@ See [Security](docs/SECURITY.md) for operational details.
 
 Ideas, bug reports, and improvements are welcome.
 
-- [Open an issue](https://github.com/alankabisov/findflare/issues/new) to report a bug or suggest a feature.
-- [Browse existing issues](https://github.com/alankabisov/findflare/issues) before starting work.
-- Fork the repository, create a focused branch, run the relevant checks, and submit a [pull request](https://github.com/alankabisov/findflare/pulls).
+- [Open an issue](https://github.com/alankabisov/seo-assist/issues/new) to report a bug or suggest a feature.
+- [Browse existing issues](https://github.com/alankabisov/seo-assist/issues) before starting work.
+- Fork the repository, create a focused branch, run the relevant checks, and submit a [pull request](https://github.com/alankabisov/seo-assist/pulls).
 - Never include API keys, production data, or private customer information in issues or pull requests.
 
 ---
 
 <div align="center">
   <strong>Build smarter. Rank with confidence.</strong>
-  <p>If Findflare helps you, consider giving the project a <a href="https://github.com/alankabisov/findflare">star on GitHub</a>.</p>
+  <p>If SEO Assist helps you, consider giving the project a <a href="https://github.com/alankabisov/seo-assist">star on GitHub</a>.</p>
   <sub>Built from the real-world challenges of growing <a href="https://edumaia.ru">MAIA</a>.</sub>
 </div>

@@ -270,10 +270,10 @@ export default function Page() {
     <a className="skip" href="#main">К содержанию</a>
     {mobileOpen && <button className="backdrop" aria-label="Закрыть меню" onClick={() => setMobileOpen(false)}/>}
     <aside className={`sidebar ${mobileOpen ? 'opened' : ''}`}>
-      <button className="brand" onClick={() => go('overview')}><img src="/mark.svg" width="36" height="36" alt=""/><span>Findflare<span>seo-assist.pro</span></span></button>
+      <button className="brand" onClick={() => go('overview')}><img src="/mark.svg" width="36" height="36" alt=""/><span>SEO Assist<span>seo-assist.pro</span></span></button>
       <button className="workspace" onClick={() => go('projects')}><span className="workspaceIcon"><SquaresFour size={17} weight="fill"/></span><span><strong>Моё пространство</strong><small>Рабочая область</small></span><SquaresFour size={15} className="workspaceEnd"/></button>
       <nav aria-label="Разделы приложения">{groups.map(group => <div className="navGroup" key={group.label}><p>{group.label}</p>{group.items.map(({ id, title, Icon }) => <button key={id} className={section === id ? 'selected' : ''} aria-current={section === id ? 'page' : undefined} onClick={() => go(id)}><Icon size={19} weight={section === id ? 'duotone' : 'regular'}/><span>{title}</span>{id === 'ai' && <span className="aiLabel">GEO</span>}</button>)}</div>)}</nav>
-      <div className="sideBottom"><div className="avatar" aria-hidden="true">F</div><div><strong>Локальная область</strong><small>Findflare</small></div><button className="iconButton" aria-label="Переключить тему" onClick={toggleTheme}>{dark ? <Sun size={19}/> : <Moon size={19}/>}</button></div>
+      <div className="sideBottom"><div className="avatar" aria-hidden="true">SA</div><div><strong>Локальная область</strong><small>SEO Assist</small></div><button className="iconButton" aria-label="Переключить тему" onClick={toggleTheme}>{dark ? <Sun size={19}/> : <Moon size={19}/>}</button></div>
     </aside>
     <div className="mainShell">
       <header className="topbar"><div className="crumb"><button className="iconButton menuToggle" onClick={() => setMobileOpen(!mobileOpen)} aria-label="Меню" aria-expanded={mobileOpen}><List size={22}/></button><GlobeHemisphereEast className="crumbIcon" size={19}/><span className="crumbBase">Пространство</span><span className="slash">/</span><strong>{current.title}</strong></div><div className="topActions"><button aria-label="Поиск по разделам" className="quickSearch" onClick={() => { setSearch(''); searchDialog.current?.showModal(); }}><MagnifyingGlass size={18}/><span>Поиск</span><kbd>⌘ K</kbd></button>{(table || section === 'links' || section === 'audit') && <span className="demoBadge"><i/> {table ? sources[mode] : section === 'audit' ? 'HTTP и HTML' : 'Ссылочные данные'}</span>}<button className="primary newProject" aria-label="Новый проект" onClick={() => openProject()}><Plus size={18}/> <span>Новый проект</span></button></div></header>
@@ -317,7 +317,7 @@ export default function Page() {
             </>}
           </>}
         </>}
-        <footer className="footer"><span>Findflare · Поисковая аналитика</span><button className="textButton" onClick={() => go('integrations')}>Источники данных <ArrowUpRight size={14}/></button></footer>
+        <footer className="footer"><span>SEO Assist · Поисковая аналитика</span><button className="textButton" onClick={() => go('integrations')}>Источники данных <ArrowUpRight size={14}/></button></footer>
       </main>
     </div>
     <dialog ref={createDialog} onClose={() => setTerms('')}><form onSubmit={create}>

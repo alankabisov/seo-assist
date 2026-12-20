@@ -1,6 +1,6 @@
 # Site audit: HTTP, Lighthouse, and provider evidence
 
-Findflare keeps three evidence sets separate: a bounded raw HTTP crawl, an optional local Lighthouse lab measurement, and optional provider observations. A failed or unavailable source does not turn into a zero score, a pass, or evidence that a URL is absent from search. The [benchmark matrix](benchmark-matrix.md) tracks coverage and remaining gaps.
+SEO Assist keeps three evidence sets separate: a bounded raw HTTP crawl, an optional local Lighthouse lab measurement, and optional provider observations. A failed or unavailable source does not turn into a zero score, a pass, or evidence that a URL is absent from search. The [benchmark matrix](benchmark-matrix.md) tracks coverage and remaining gaps.
 
 ## Start locally
 
@@ -13,7 +13,7 @@ Findflare keeps three evidence sets separate: a bounded raw HTTP crawl, an optio
 The existing queue audits up to 16 exact-host URLs, with a 100-second request scheduling window and per-connection timeouts, up to eight sitemap documents and eight outbound checks. Seeds include the HTTPS homepage, supported sitemap indexes/gzip and in-scope HTML links/canonicals. Outbound checks do not recurse. Crawl coverage describes the known sample only. Click depth uses observed links from the homepage rather than sitemap-only discovery. No AI grades the site.
 
 ```bash
-python apps/api/site_audit.py > /tmp/findflare-rule-catalog.json
+python apps/api/site_audit.py > /tmp/seo-assist-rule-catalog.json
 ```
 
 The versioned catalog contains **75 tested checks**: 27 hard, 11 heuristic and 37 advisory. It covers HTTP/redirects (11), robots/index directives (2), canonical (10), sitemaps (10), links (9), on-page (17), mobile (2), media (3), JSON-LD syntax (1), hreflang (5), social cards (4), and exact main-text duplication (1). Lighthouse audits and provider records are separate. To add a check, register its observation scope, source and remediation in `apps/api/site_audit.py`, and test an issue, a pass and missing or inapplicable data in `tests/test_site_audit.py`.
@@ -70,4 +70,4 @@ The offline Docker check uses a real Chrome/Lighthouse run on a controlled fixtu
 
 On Docker Desktop with Apple M4 Pro, Chromium `156.0.8078.149` and Lighthouse `13.9.1` measured the fixture in mobile and desktop modes. The approved single live mobile run for `https://edumaia.ru/` finished in 9.09 s with no Lighthouse runtime error. It intercepted 40 requests and did not load 29 under the gateway policy; its simulated LCP (2.18 s) and other values are not a field result or a full page baseline. No live PSI, CrUX, GSC, Yandex Webmaster or Ahrefs API call was made during validation; provider contracts and consent are checked offline.
 
-For a separate CPU-only test of the rule engine, run `PYTHONPATH=apps/api python tests/benchmark_audit.py 10000`. On Apple M4 Pro/macOS arm64 (Python 3.12), 100/1,000/10,000 synthetic observations took approximately 0.002/0.017/0.176 s and 46/48/73 MiB peak process RSS. This does **not** benchmark network throughput, PostgreSQL under load, Chromium concurrency or enterprise crawling. Runtime crawl limits were not increased.
+For a separate CPU-only test of the rule engine, run `PYTHONPATH=apps/api python docs/tests/benchmark_audit.py 10000`. On Apple M4 Pro/macOS arm64 (Python 3.12), 100/1,000/10,000 synthetic observations took approximately 0.002/0.017/0.176 s and 46/48/73 MiB peak process RSS. This does **not** benchmark network throughput, PostgreSQL under load, Chromium concurrency or enterprise crawling. Runtime crawl limits were not increased.

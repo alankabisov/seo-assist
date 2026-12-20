@@ -1,6 +1,6 @@
-# Findflare repository guidelines
+# SEO Assist repository guidelines
 
-The public name is **Findflare** and the product domain is `seo-assist.pro`. The current build is for local use only. Do not relax access restrictions or enable paid integrations by default.
+The public name is **SEO Assist** and the product domain is `seo-assist.pro`. The current build is for local use only. Do not relax access restrictions or enable paid integrations by default.
 
 ## Language requirements
 

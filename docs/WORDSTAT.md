@@ -1,6 +1,6 @@
 # Wordstat demand research
 
-Findflare uses the official [Yandex Cloud Search API v2](https://yandex.cloud/en/docs/search-api/). Wordstat statistics measure queries in Yandex. They are not rankings, clicks, unique users, or a forecast of traffic. No data is collected in the background.
+SEO Assist uses the official [Yandex Cloud Search API v2](https://yandex.cloud/en/docs/search-api/). Wordstat statistics measure queries in Yandex. They are not rankings, clicks, unique users, or a forecast of traffic. No data is collected in the background.
 
 ## Enable it locally
 
@@ -15,7 +15,7 @@ The Wordstat limit is separate from live rank tracking. Each confirmed report re
 | Report | Meaning |
 | --- | --- |
 | **Popular and similar queries** | Counts over the last 30 days. The total covers searches with the supplied keywords and is not the sum of the displayed rows. Up to 50 popular phrases and 20 associations are shown. Associations need not contain the original keywords. |
-| **Demand trend** | Monthly counts for the 12 most recent completed calendar months (UTC). Share is relative to all Yandex searches in each corresponding bucket. Findflare displays the value returned by the API without rescaling it. Missing months are not filled with zero. Monthly dynamics supports only the `+` search operator. |
+| **Demand trend** | Monthly counts for the 12 most recent completed calendar months (UTC). Share is relative to all Yandex searches in each corresponding bucket. SEO Assist displays the value returned by the API without rescaling it. Missing months are not filled with zero. Monthly dynamics supports only the `+` search operator. |
 | **Regional demand** | Counts over the last 30 days by region. Share is relative to searches within that region, not its share of worldwide matches. An interest index of 100% matches the national baseline. Geographic levels can overlap; do not add rows to estimate a total. |
 
 All reports support an optional device filter. Popular queries and trends also support a single Yandex region filter; leave it blank for all regions. The geographic report returns the provider's full breakdown. Unknown region names are displayed by their Yandex IDs.
